@@ -1,0 +1,19 @@
+# Build directories
+build/
+out/
+cmake-build-*/
+_deps/
+
+# Benchmark / dump outputs
+dumps/
+*.ppm
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+compile_commands.json

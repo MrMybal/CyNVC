@@ -1,0 +1,21 @@
+// Copyright (c) 2026 CyNVC Contributors
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+
+#define CYNVC_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define CYNVC_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define CYNVC_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define CYNVC_VERSION_STRING "@PROJECT_VERSION@"
+
+namespace cynvc {
+
+inline constexpr uint32_t kVersionMajor = CYNVC_VERSION_MAJOR;
+inline constexpr uint32_t kVersionMinor = CYNVC_VERSION_MINOR;
+inline constexpr uint32_t kVersionPatch = CYNVC_VERSION_PATCH;
+inline constexpr std::string_view kVersionString = CYNVC_VERSION_STRING;
+
+} // namespace cynvc

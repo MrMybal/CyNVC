@@ -1,0 +1,73 @@
+// Copyright (c) 2026 CyNVC Contributors
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "cynnl/core/config.hpp"
+#include "cynvc/core/types.hpp"
+
+#include <cstdint>
+
+namespace cynvc {
+
+inline constexpr uint32_t kMinClusterCount = 1u;
+inline constexpr uint32_t kMaxClusterCount = 64u; // Matches CyNNL CoopVec inline output limit
+
+struct NvcConfig {
+    NvcPreset preset = NvcPreset::Balanced;
+    EncodingMode encodingMode = EncodingMode::LightPos;
+    LightPosFeature lightPosFeature = LightPosFeature::DirDist;
+
+    // World AABB mapped to [0, 1]^3 for spatial HashGrid3D / TriangleWave encodings.
+    Vec3 worldMin{0.0f, 0.0f, 0.0f};
+    Vec3 worldMax{10.0f, 6.0f, 10.0f};
+
+    // Maximum light distance used to normalize distance into [0, 1].
+    // 0.0f => automatically uses length(worldMax - worldMin).
+    float maxDistance = 0.0f;
+
+    // Defensive visibility lower bound v_min in (0, 1] guaranteeing 100% unbiasedness and
+    // instant detection when previously occluded geometry/doors open.
+    float minVisibility = 0.025f;
+
+    // Number of light clusters when encodingMode == EncodingMode::LightCluster (in [1, 64]).
+    uint32_t clusterCount = 16;
+
+    // Optional Lite/ARM64 toggle: use parameter-free TriangleWave instead of 6-level HashGrid3D.
+    bool liteUseTriangleWave = false;
+
+    // Online training hyperparameters (Adam + EMA on CyNNL).
+    float learningRate = 1.5e-2f;
+    float encodingLearningRate = 2.0e-2f;
+    float weightDecay = 1e-6f;
+    float emaDecay = 0.95f;
+    bool emaEnabled = true;
+    bool emaBiasCorrectedWarmup = true;
+    float lossScale = 128.0f;
+    bool dynamicLossScale = false;
+
+    // Initial output layer weight scale (small values start predictions near sigmoid(0) = 0.5).
+    float outputLayerInitScale = 0.25f;
+
+    uint64_t seed = 42;
+
+    // Convenience preset builders.
+    [[nodiscard]] static NvcConfig fromPreset(NvcPreset preset,
+                                              EncodingMode mode = EncodingMode::LightPos,
+                                              uint32_t clusterCount = 16) noexcept;
+};
+
+[[nodiscard]] Status validateConfig(const NvcConfig& cfg);
+
+// Computes raw network input/output dimensions for a given NvcConfig.
+[[nodiscard]] uint32_t computeInputDim(const NvcConfig& cfg) noexcept;
+[[nodiscard]] uint32_t computeOutputDim(const NvcConfig& cfg) noexcept;
+
+// Builds the matching CyNNL 0.4.0 NetworkConfig (LossType::External, outputActivation = None
+// because CyNVC computes exact BCE on logits via Split Forward/Backward).
+[[nodiscard]] Result<cynnl::NetworkConfig> buildNetworkConfig(const NvcConfig& cfg);
+
+// Builds the 64-byte GPU/CPU parameter block used by feature packing and inline Slang shaders.
+[[nodiscard]] NvcGpuParams makeGpuParams(const NvcConfig& cfg) noexcept;
+
+} // namespace cynvc

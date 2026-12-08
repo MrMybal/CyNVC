@@ -1,0 +1,55 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "cpu-release",
+      "displayName": "CPU-only Headless (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpu-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CYNVC_ENABLE_VULKAN": "OFF",
+        "CYNVC_BUILD_TESTS": "ON",
+        "CYNVC_BUILD_BENCHMARKS": "OFF"
+      }
+    },
+    {
+      "name": "cpu-debug",
+      "displayName": "CPU-only Headless (Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpu-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CYNVC_ENABLE_VULKAN": "OFF",
+        "CYNVC_BUILD_TESTS": "ON",
+        "CYNVC_BUILD_BENCHMARKS": "OFF"
+      }
+    },
+    {
+      "name": "vk-release",
+      "displayName": "Vulkan 1.3/1.4 + Slang (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/vk-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CYNVC_ENABLE_VULKAN": "ON",
+        "CYNVC_EMBED_SPIRV": "ON",
+        "CYNVC_BUILD_TESTS": "ON",
+        "CYNVC_BUILD_BENCHMARKS": "ON"
+      }
+    },
+    {
+      "name": "vk-external-spirv",
+      "displayName": "Vulkan + External SPIR-V (CYNVC_EMBED_SPIRV=OFF)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/vk-external-spirv",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CYNVC_ENABLE_VULKAN": "ON",
+        "CYNVC_EMBED_SPIRV": "OFF",
+        "CYNVC_BUILD_TESTS": "ON",
+        "CYNVC_BUILD_BENCHMARKS": "OFF"
+      }
+    }
+  ]
+}
