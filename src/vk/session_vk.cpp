@@ -89,6 +89,28 @@ struct VkNvcSession::Impl {
     uint64_t ownDeviceBytes = 0;
 
     cynnl::vk::SyncScope syncScope{};
+
+    // Entry barrier of every record* call, as in CyNNL: the host's scope plus this session's own
+    // compute and transfer work, so that a narrow scope still orders consecutive calls.
+    void entryBarrier(VkCommandBuffer cmd) const noexcept {
+        ctx.memoryBarrier(cmd,
+                          syncScope.entrySrcStage | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                          syncScope.entrySrcAccess | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT |
+                              VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+                              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
+                              VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+    }
+    // Exit barrier of the calls that end with one of this session's own kernels
+    // (SyncScope::emitExitBarrier). The other calls end inside CyNNL, which records its own.
+    void exitBarrier(VkCommandBuffer cmd) const noexcept {
+        if (syncScope.emitExitBarrier) {
+            ctx.memoryBarrier(cmd,
+                              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                              syncScope.exitDstStage, syncScope.exitDstAccess);
+        }
+    }
 };
 
 VkNvcSession::VkNvcSession() = default;
@@ -328,10 +350,7 @@ Status VkNvcSession::recordQuery(VkCommandBuffer cmd,
         return Status::error(StatusCode::InvalidArgument, "Invalid query/output buffer slice");
     }
 
-    impl_->ctx.memoryBarrier(cmd,
-                             impl_->syncScope.entrySrcStage, impl_->syncScope.entrySrcAccess,
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    impl_->entryBarrier(cmd);
 
     // 1. Pack NvcQuery[] -> FP32 network input buffer
     const std::array<cynnl::vk::BufferSlice, 4> prepBufs = {
@@ -370,11 +389,7 @@ Status VkNvcSession::recordQuery(VkCommandBuffer cmd,
     }
     impl_->postprocessLogitsKernel.dispatchLinear(cmd, (static_cast<uint64_t>(queryCount) + 255ull) / 256ull);
 
-    if (impl_->syncScope.emitExitBarrier) {
-        impl_->ctx.memoryBarrier(cmd,
-                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                 impl_->syncScope.exitDstStage, impl_->syncScope.exitDstAccess);
-    }
+    impl_->exitBarrier(cmd);
     return Status::success();
 }
 
@@ -395,10 +410,7 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
         return Status::error(StatusCode::InvalidArgument, "Invalid buffer slice for recordQueryIndirect");
     }
 
-    impl_->ctx.memoryBarrier(cmd,
-                             impl_->syncScope.entrySrcStage, impl_->syncScope.entrySrcAccess,
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    impl_->entryBarrier(cmd);
 
     // 1. Pack up to min(indirectCount, maxQueries)
     const std::array<cynnl::vk::BufferSlice, 4> prepBufs = {
@@ -439,11 +451,7 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
     }
     impl_->postprocessLogitsKernel.dispatchLinear(cmd, (static_cast<uint64_t>(maxQueries) + 255ull) / 256ull);
 
-    if (impl_->syncScope.emitExitBarrier) {
-        impl_->ctx.memoryBarrier(cmd,
-                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                 impl_->syncScope.exitDstStage, impl_->syncScope.exitDstAccess);
-    }
+    impl_->exitBarrier(cmd);
     return Status::success();
 }
 
@@ -458,10 +466,7 @@ Status VkNvcSession::recordQueryLogits(VkCommandBuffer cmd,
         return Status::error(StatusCode::OutOfRange, "queryCount exceeds maxQueryBatchSize");
     }
 
-    impl_->ctx.memoryBarrier(cmd,
-                             impl_->syncScope.entrySrcStage, impl_->syncScope.entrySrcAccess,
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    impl_->entryBarrier(cmd);
 
     const std::array<cynnl::vk::BufferSlice, 4> prepBufs = {
         impl_->paramsBuf.slice(),
@@ -496,11 +501,7 @@ Status VkNvcSession::recordTrain(VkCommandBuffer cmd,
         return Status::error(StatusCode::InvalidArgument, "Invalid samplesBuf slice");
     }
 
-    impl_->ctx.memoryBarrier(cmd,
-                             impl_->syncScope.entrySrcStage, impl_->syncScope.entrySrcAccess,
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                                 VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    impl_->entryBarrier(cmd);
 
     // 1. Pack NvcTrainSample[] -> FP32 inputs
     const std::array<cynnl::vk::BufferSlice, 5> prepBufs = {
@@ -570,11 +571,7 @@ Status VkNvcSession::recordTrainIndirect(VkCommandBuffer cmd,
         return Status::error(StatusCode::InvalidArgument, "Invalid buffer slice for recordTrainIndirect");
     }
 
-    impl_->ctx.memoryBarrier(cmd,
-                             impl_->syncScope.entrySrcStage, impl_->syncScope.entrySrcAccess,
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                                 VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    impl_->entryBarrier(cmd);
 
     // 1. Pack samples + sanitize clamped count into clampedCountBuf
     const std::array<cynnl::vk::BufferSlice, 5> prepBufs = {
@@ -641,10 +638,7 @@ Status VkNvcSession::recordSubsampleTrainBuffer(VkCommandBuffer cmd,
     }
     if (maxOutSamples == 0u) return Status::success();
 
-    impl_->ctx.memoryBarrier(cmd,
-                             impl_->syncScope.entrySrcStage, impl_->syncScope.entrySrcAccess,
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                             VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    impl_->entryBarrier(cmd);
 
     const std::array<cynnl::vk::BufferSlice, 4> bufs = {
         rawSamplesBuf,
@@ -663,6 +657,7 @@ Status VkNvcSession::recordSubsampleTrainBuffer(VkCommandBuffer cmd,
         return st;
     }
     impl_->recordTrainSamplesKernel.dispatchLinear(cmd, (static_cast<uint64_t>(maxOutSamples) + 255ull) / 256ull);
+    impl_->exitBarrier(cmd);
     return Status::success();
 }
 

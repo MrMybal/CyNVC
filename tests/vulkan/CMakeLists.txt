@@ -58,6 +58,7 @@ cynnl_add_slang_shader(
 set(_cynvc_vk_test_sources
     main.cpp
     test_vk_parity.cpp
+    test_vk_sync.cpp
     test_vk_training.cpp
 )
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_vk_multi_room.cpp" AND EXISTS "${PROJECT_SOURCE_DIR}/src/vk/multi_room_renderer.cpp")

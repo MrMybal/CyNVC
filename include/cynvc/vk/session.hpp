@@ -52,6 +52,8 @@ public:
                                        const VkNvcSessionCreateInfo& info);
 
     // Per-frame descriptor arena management & sync scope (mirrors CyNNL 0.4.0).
+    // The scope only describes the host's work: every record* call also waits for the compute and
+    // transfer work of the previous ones, so consecutive calls need no host barrier.
     void beginFrame(uint32_t frameSlot) noexcept;
     void setSyncScope(const cynnl::vk::SyncScope& scope) noexcept;
     [[nodiscard]] cynnl::vk::SyncScope syncScope() const noexcept;
