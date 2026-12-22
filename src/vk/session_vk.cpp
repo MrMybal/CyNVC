@@ -14,6 +14,11 @@ namespace cynvc::vk {
 
 namespace {
 
+struct BuildDispatchPushConstants {
+    uint32_t maxSamples = 0;
+    uint32_t maxGroupsX = 0;
+};
+
 struct PreparePushConstants {
     uint32_t maxSamples = 0;
     uint32_t useIndirectCount = 0;
@@ -68,6 +73,7 @@ struct VkNvcSession::Impl {
     cynnl::vk::VkNetwork network;
     cynnl::vk::DescriptorArena arena;
 
+    cynnl::vk::ComputeKernel buildDispatchKernel;
     cynnl::vk::ComputeKernel prepareQueriesKernel;
     cynnl::vk::ComputeKernel postprocessLogitsKernel;
     cynnl::vk::ComputeKernel prepareTrainSamplesKernel;
@@ -83,6 +89,7 @@ struct VkNvcSession::Impl {
     cynnl::vk::GpuBuffer trainInputBuf;     // [maxTrainBatchSize * inputDim] FP32
     cynnl::vk::GpuBuffer trainDLogitsBuf;   // [maxTrainBatchSize * outputDim] FP32
     cynnl::vk::GpuBuffer clampedCountBuf;   // uint32_t[1]
+    cynnl::vk::GpuBuffer dispatchCmdBuf;    // VkDispatchIndirectCommand of the call being recorded
     cynnl::vk::GpuBuffer dummyCountBuf;     // uint32_t[1] (bound when !useIndirectCount)
     cynnl::vk::GpuBuffer bceLossBuf;        // float[1] (accumulated via CAS atomic add)
     cynnl::vk::GpuBuffer bceLossReadbackBuf;// host-visible float[1]
@@ -110,6 +117,22 @@ struct VkNvcSession::Impl {
                               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
                               syncScope.exitDstStage, syncScope.exitDstAccess);
         }
+    }
+
+    // Sizes the 256-wide kernels of an indirect call after its GPU count: dispatchCounted() then
+    // runs ceil(min(count, maxSamples) / 256) groups, and at least one.
+    Status recordBuildDispatch(VkCommandBuffer cmd, cynnl::vk::BufferSlice countBuf, uint32_t maxSamples) {
+        const std::array<cynnl::vk::BufferSlice, 2> bufs = {countBuf, dispatchCmdBuf.slice()};
+        const BuildDispatchPushConstants pc{maxSamples, cynnl::vk::effectiveMaxGroupCountX(ctx.limits())};
+        if (auto st = buildDispatchKernel.bind(cmd, bufs, &pc, sizeof(pc), &arena); !st.ok()) {
+            return st;
+        }
+        buildDispatchKernel.dispatch(cmd, 1u);
+        ctx.barrierComputeToIndirectAndCompute(cmd);
+        return Status::success();
+    }
+    void dispatchCounted(VkCommandBuffer cmd) const noexcept {
+        ctx.table().vkCmdDispatchIndirect(cmd, dispatchCmdBuf.handle(), 0u);
     }
 };
 
@@ -195,6 +218,12 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
         return cynnl::vk::ComputeKernel::create(ctx, kd);
     };
 
+    if (auto k = createKernel("build_dispatch", "buildDispatchMain", 2u, sizeof(BuildDispatchPushConstants)); k.ok()) {
+        impl->buildDispatchKernel = std::move(k.value());
+    } else {
+        return k.status();
+    }
+
     if (auto k = createKernel("prepare_queries", "prepareQueriesMain", 4u, sizeof(PreparePushConstants)); k.ok()) {
         impl->prepareQueriesKernel = std::move(k.value());
     } else {
@@ -274,6 +303,10 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
     if (auto st = allocBuf(impl->queryLogitsBuf,
                            static_cast<VkDeviceSize>(info.maxQueryBatchSize) * outDim * sizeof(float),
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, devMem); !st.ok()) {
+        return st;
+    }
+    if (auto st = allocBuf(impl->dispatchCmdBuf, sizeof(VkDispatchIndirectCommand),
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, devMem); !st.ok()) {
         return st;
     }
     if (auto st = allocBuf(impl->dummyCountBuf, sizeof(uint32_t),
@@ -412,7 +445,11 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
 
     impl_->entryBarrier(cmd);
 
-    // 1. Pack up to min(indirectCount, maxQueries)
+    if (auto st = impl_->recordBuildDispatch(cmd, indirectCountBuf, maxQueries); !st.ok()) {
+        return st;
+    }
+
+    // 1. Pack min(indirectCount, maxQueries) queries
     const std::array<cynnl::vk::BufferSlice, 4> prepBufs = {
         impl_->paramsBuf.slice(),
         queriesBuf,
@@ -423,7 +460,7 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
     if (auto st = impl_->prepareQueriesKernel.bind(cmd, prepBufs, &prepPc, sizeof(prepPc), &impl_->arena); !st.ok()) {
         return st;
     }
-    impl_->prepareQueriesKernel.dispatchLinear(cmd, (static_cast<uint64_t>(maxQueries) + 255ull) / 256ull);
+    impl_->dispatchCounted(cmd);
 
     // 2. Indirect fused Encoding + MLP inference via CyNNL 0.4.0
     if (auto st = impl_->network.recordInferIndirect(cmd, impl_->queryInputBuf.slice(),
@@ -449,7 +486,7 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
     if (auto st = impl_->postprocessLogitsKernel.bind(cmd, postBufs, &postPc, sizeof(postPc), &impl_->arena); !st.ok()) {
         return st;
     }
-    impl_->postprocessLogitsKernel.dispatchLinear(cmd, (static_cast<uint64_t>(maxQueries) + 255ull) / 256ull);
+    impl_->dispatchCounted(cmd);
 
     impl_->exitBarrier(cmd);
     return Status::success();
@@ -573,6 +610,10 @@ Status VkNvcSession::recordTrainIndirect(VkCommandBuffer cmd,
 
     impl_->entryBarrier(cmd);
 
+    if (auto st = impl_->recordBuildDispatch(cmd, indirectCountBuf, maxSamples); !st.ok()) {
+        return st;
+    }
+
     // 1. Pack samples + sanitize clamped count into clampedCountBuf
     const std::array<cynnl::vk::BufferSlice, 5> prepBufs = {
         impl_->paramsBuf.slice(),
@@ -585,7 +626,7 @@ Status VkNvcSession::recordTrainIndirect(VkCommandBuffer cmd,
     if (auto st = impl_->prepareTrainSamplesKernel.bind(cmd, prepBufs, &prepPc, sizeof(prepPc), &impl_->arena); !st.ok()) {
         return st;
     }
-    impl_->prepareTrainSamplesKernel.dispatchLinear(cmd, (static_cast<uint64_t>(maxSamples) + 255ull) / 256ull);
+    impl_->dispatchCounted(cmd);
 
     impl_->ctx.table().vkCmdFillBuffer(cmd, impl_->bceLossBuf.handle(), 0u, sizeof(uint32_t), 0u);
 
@@ -615,7 +656,7 @@ Status VkNvcSession::recordTrainIndirect(VkCommandBuffer cmd,
     if (auto st = impl_->computeBceGradKernel.bind(cmd, bceBufs, &prepPc, sizeof(prepPc), &impl_->arena); !st.ok()) {
         return st;
     }
-    impl_->computeBceGradKernel.dispatchLinear(cmd, (static_cast<uint64_t>(maxSamples) + 255ull) / 256ull);
+    impl_->dispatchCounted(cmd);
 
     // 4. CyNNL 0.4.0 Split Backward Indirect + Adam + EMA + FP16/CoopVec sync
     return impl_->network.recordTrainBackwardIndirect(cmd, impl_->trainInputBuf.slice(),
@@ -640,6 +681,14 @@ Status VkNvcSession::recordSubsampleTrainBuffer(VkCommandBuffer cmd,
 
     impl_->entryBarrier(cmd);
 
+    // The batch is never larger than the pool.
+    const uint32_t maxKept = std::min(rawMaxSamples, maxOutSamples);
+    if (useIndirectRawCount) {
+        if (auto st = impl_->recordBuildDispatch(cmd, rawCountBuf, maxKept); !st.ok()) {
+            return st;
+        }
+    }
+
     const std::array<cynnl::vk::BufferSlice, 4> bufs = {
         rawSamplesBuf,
         useIndirectRawCount ? rawCountBuf : impl_->dummyCountBuf.slice(),
@@ -656,7 +705,12 @@ Status VkNvcSession::recordSubsampleTrainBuffer(VkCommandBuffer cmd,
     if (auto st = impl_->recordTrainSamplesKernel.bind(cmd, bufs, &pc, sizeof(pc), &impl_->arena); !st.ok()) {
         return st;
     }
-    impl_->recordTrainSamplesKernel.dispatchLinear(cmd, (static_cast<uint64_t>(maxOutSamples) + 255ull) / 256ull);
+    if (useIndirectRawCount) {
+        impl_->dispatchCounted(cmd);
+    } else {
+        // At least one group: thread 0 writes the batch size, even for an empty pool.
+        impl_->recordTrainSamplesKernel.dispatchLinear(cmd, std::max<uint64_t>((static_cast<uint64_t>(maxKept) + 255ull) / 256ull, 1ull));
+    }
     impl_->exitBarrier(cmd);
     return Status::success();
 }

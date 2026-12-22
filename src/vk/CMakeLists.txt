@@ -10,6 +10,8 @@ set(CYNVC_SPIRV_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spirv" CACHE PATH
     "Directory of CyNVC's compiled SPIR-V compute programs (<name>.spv)")
 file(MAKE_DIRECTORY "${CYNVC_SHADER_GEN_DIR}" "${CYNVC_SPIRV_OUTPUT_DIR}")
 
+# Read at configure time: a program added to the list has to reach existing build trees too.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/programs.inc")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/programs.inc" _cynvc_program_lines REGEX "^CYNVC_PROGRAM[(]")
 set(CYNVC_GENERATED_SHADER_HEADERS "")
 set(CYNVC_SPIRV_FILES "")

@@ -57,6 +57,7 @@ cynnl_add_slang_shader(
 
 set(_cynvc_vk_test_sources
     main.cpp
+    test_vk_indirect.cpp
     test_vk_parity.cpp
     test_vk_sync.cpp
     test_vk_training.cpp

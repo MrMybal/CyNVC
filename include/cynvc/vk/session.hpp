@@ -70,7 +70,8 @@ public:
                        bool useEmaWeights = true,
                        bool allClusters = false);
 
-    // indirectCountBuf: uint32_t[1] on GPU (clamped to maxQueries).
+    // indirectCountBuf: uint32_t[1] on GPU (clamped to maxQueries). Every pass is dispatched for that
+    // count: maxQueries can be the worst case of a frame at no cost.
     Status recordQueryIndirect(VkCommandBuffer cmd,
                                cynnl::vk::BufferSlice queriesBuf,
                                cynnl::vk::BufferSlice visOutBuf,
@@ -95,7 +96,7 @@ public:
                        cynnl::vk::BufferSlice samplesBuf,
                        uint32_t sampleCount);
 
-    // indirectCountBuf: uint32_t[1] on GPU (clamped to maxSamples).
+    // indirectCountBuf: uint32_t[1] on GPU (clamped to maxSamples), dispatched for that count.
     Status recordTrainIndirect(VkCommandBuffer cmd,
                                cynnl::vk::BufferSlice samplesBuf,
                                cynnl::vk::BufferSlice indirectCountBuf,
