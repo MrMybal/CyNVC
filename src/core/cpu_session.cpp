@@ -13,7 +13,7 @@
 namespace cynvc {
 
 CpuNvcSession::CpuNvcSession(const NvcConfig& cfg, cynnl::CpuNetwork net)
-    : cfg_(cfg), gpuParams_(makeGpuParams(cfg)), network_(std::move(net)) {}
+    : cfg_(cfg), gpuParams_(makeGpuParams(cfg)), network_(std::move(net)), lightTracker_(cfg) {}
 
 Result<CpuNvcSession> CpuNvcSession::create(const NvcConfig& cfg) {
     auto netCfgRes = buildNetworkConfig(cfg);
@@ -65,8 +65,8 @@ Status CpuNvcSession::queryVisibility(std::span<const NvcQuery> queries,
         return st;
     }
 
-    const float vMin = applyDefensiveFloor ? cfg_.minVisibility : 0.0f;
     for (uint32_t i = 0; i < n; ++i) {
+        const float vMin = applyDefensiveFloor ? lightVisibilityFloor(trackedLightId(gpuParams_, queries[i])) : 0.0f;
         uint32_t ch = 0u;
         if (cfg_.encodingMode == EncodingMode::LightCluster) {
             ch = std::min(queries[i].clusterId, outDim - 1u);
@@ -106,8 +106,8 @@ Status CpuNvcSession::queryAllClusters(std::span<const Vec3> shadingPositions,
         return st;
     }
 
-    const float vMin = applyDefensiveFloor ? cfg_.minVisibility : 0.0f;
     for (size_t i = 0; i < totalOut; ++i) {
+        const float vMin = applyDefensiveFloor ? lightVisibilityFloor(static_cast<uint32_t>(i % outDim)) : 0.0f;
         outVisibilities[i] = effectiveVisibilityFromLogit(outVisibilities[i], vMin);
     }
     return Status::success();
@@ -164,6 +164,7 @@ Result<float> CpuNvcSession::trainStep(std::span<const NvcTrainSample> samples) 
     }
 
     ++trainSteps_;
+    lightTracker_.advance();
     return loss;
 }
 

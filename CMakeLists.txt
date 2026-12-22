@@ -83,6 +83,7 @@ add_library(cynvc_core STATIC
     src/core/encoding.cpp
     src/core/bce_loss.cpp
     src/core/wrs.cpp
+    src/core/light_tracker.cpp
     src/core/cpu_session.cpp
     src/core/multi_room_scene.cpp
 )
@@ -128,6 +129,7 @@ if(CYNVC_BUILD_TESTS)
         tests/cpu/main.cpp
         tests/cpu/test_bce_grad_check.cpp
         tests/cpu/test_wrs_unbiased.cpp
+        tests/cpu/test_light_tracker.cpp
         tests/cpu/test_cpu_session.cpp
         tests/cpu/test_multi_room_scene.cpp
     )

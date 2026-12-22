@@ -9,6 +9,7 @@
 #include "cynnl/vk/network.hpp"
 #include "cynvc/core/config.hpp"
 #include "cynvc/core/cpu_session.hpp"
+#include "cynvc/core/light_tracker.hpp"
 #include "cynvc/vk/shader_source.hpp"
 
 #include <cstdint>
@@ -116,6 +117,25 @@ public:
     // Loss readback (4-byte float mean BCE loss of last recordTrain* call).
     Status recordBceLossReadback(VkCommandBuffer cmd, cynnl::vk::BufferSlice dst4Bytes) const;
     Result<float> readLastBceLoss(VkQueue queue, VkCommandPool cmdPool) const;
+
+    // -----------------------------------------------------------------------
+    // Dynamic Lights (NvcConfig::maxTrackedLights > 0)
+    // -----------------------------------------------------------------------
+    // The network keeps predicting the old light until it has learned the new one. Call
+    // notifyLightChanged() when a light moved, appeared or took over an id, or when something in
+    // front of it changed: its visibility floor is raised, then falls back to minVisibility over the
+    // next changedLightSteps training steps. In LightCluster mode the id is the cluster.
+    // recordQuery* apply the floors by themselves (NvcQuery::flags names the light in LightPos mode).
+    Status notifyLightChanged(uint32_t lightId);
+    Status notifyLightRemoved(uint32_t lightId);
+    [[nodiscard]] const LightChangeTracker& lightTracker() const noexcept;
+    // For host shaders that read lightStateBuffer() (cynvcLightVisibilityFloor, cynvcLightBoost):
+    // record it once per frame before them, and at least once before the first read. It uploads the
+    // changes made since the last call and makes them visible to every later shader stage; the
+    // command buffer has to be submitted. The entry scope (setSyncScope) must cover the stages that
+    // read the buffer in the previous frame.
+    Status recordLightUpdates(VkCommandBuffer cmd);
+    [[nodiscard]] cynnl::vk::BufferSlice lightStateBuffer() const noexcept; // empty without tracking
 
     // -----------------------------------------------------------------------
     // Inline Slang Integration (`import cynvc;` / `import cynvc_coopvec;`)

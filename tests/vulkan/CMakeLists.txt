@@ -54,10 +54,24 @@ cynnl_add_slang_shader(
     OUTPUT_DIR "${CYNVC_TEST_SHADER_GEN_DIR}"
     DEPENDS ${CYNVC_PUBLIC_SLANG_DEPS}
 )
+# Host-side read of the light state (cynvcLightVisibilityFloor, cynvcLightBoost)
+cynnl_add_slang_shader(
+    NAME test_light_state
+    SOURCE "${PROJECT_SOURCE_DIR}/shaders/kernels/test_light_state.slang"
+    ENTRY readLightStateMain
+    STAGE compute
+    PROFILE spirv_1_6
+    NAMESPACE "cynvc::test_shaders"
+    INCLUDE_DIRS "${CYNVC_PUBLIC_SLANG_DIR}"
+    EXTRA_ARGS -fvk-use-scalar-layout
+    OUTPUT_DIR "${CYNVC_TEST_SHADER_GEN_DIR}"
+    DEPENDS ${CYNVC_PUBLIC_SLANG_DEPS}
+)
 
 set(_cynvc_vk_test_sources
     main.cpp
     test_vk_indirect.cpp
+    test_vk_lights.cpp
     test_vk_parity.cpp
     test_vk_sync.cpp
     test_vk_training.cpp
@@ -72,6 +86,7 @@ add_executable(cynvc-tests-vulkan
     "${test_inline_bda_fp16_SPV_HEADER}"
     "${test_inline_bound_coopvec_SPV_HEADER}"
     "${test_inline_bda_coopvec_SPV_HEADER}"
+    "${test_light_state_SPV_HEADER}"
 )
 target_include_directories(cynvc-tests-vulkan PRIVATE "${CYNVC_TEST_SHADER_GEN_DIR}")
 target_link_libraries(cynvc-tests-vulkan PRIVATE cynvc::vk cynnl::vk_headless doctest::doctest)

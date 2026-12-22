@@ -26,6 +26,7 @@ By weighting WRS / ReSTIR DI candidates by $\max(V_{\text{ema}}(x, l), v_{\min})
     - `HashGrid3D(shadingPos)` → **1 single MLP evaluation** predicts all $M \in [1, 64]$ cluster visibilities at once, trained with exact sparse masked BCE on the observed `clusterId`.
 - **Strict Mathematical Unbiasedness**:
   - Defensive lower floor $V_{\text{eff}}(x, l) = \max(\sigma(z), v_{\min})$ ($v_{\min} \in [0.02, 0.1]$, default `0.025`) guarantees strictly positive target PDFs and instant adaptation when doors or occluders move.
+- **Dynamic lights** (`maxTrackedLights > 0`): `notifyLightChanged(id)` when a light moves, appears or gets uncovered; its visibility floor rises, then falls back as the network learns it again. See [Dynamic Lights](#dynamic-lights).
 - **Headless CPU CI**: Full C++20 reference (`cynvc::core` + `cynvc-tests-cpu`) builds and tests with `-DCYNVC_ENABLE_VULKAN=OFF`.
 
 ---
@@ -50,18 +51,18 @@ CyNVC/
 │   ├── ImportCyNNL.cmake            # add_subdirectory(../CyNNL) or find_package(CyNNL 0.4 CONFIG)
 │   └── FetchDeps.cmake              # doctest (reuses CyNNL bundled doctest when available)
 ├── include/cynvc/
-│   ├── core/                        # types, config, encoding, bce_loss, wrs, cpu_session, multi_room_scene
+│   ├── core/                        # types, config, encoding, bce_loss, wrs, light_tracker, cpu_session, multi_room_scene
 │   └── vk/                          # shader_source (SpirvLibrary), session (VkNvcSession), multi_room_renderer
 ├── shaders/
 │   ├── public/                      # cynvc_common.slang, cynvc.slang, cynvc_coopvec.slang
 │   └── kernels/                     # build_dispatch, prepare_queries, postprocess_logits, prepare_train_samples,
-│                                    # compute_bce_grad, record_train_samples, multi_room_*, test_inline_eval
+│                                    # compute_bce_grad, record_train_samples, multi_room_*, test_inline_eval, test_light_state
 ├── src/
 │   ├── core/                        # Pure C++20 reference implementation
 │   └── vk/                          # Vulkan 1.3/1.4 runtime + programs.inc + Slang compilation
 ├── tests/
 │   ├── cpu/                         # BCE finite-diff grad check, strict WRS unbiasedness, ROC/Brier, door adapt
-│   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, 1024-light building
+│   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, changed lights, 1024-light building
 └── bench/                           # cynvc-bench (--dump-images <dir>, 1080p/1440p & 1024-light benchmarks)
 ```
 
@@ -125,6 +126,33 @@ cynvcAppendTrainSample(gTrainBuf, gTrainCount, maxTrainSamples, rng.nextUint(), 
                        hit.position, gLights[r.lightIndex].pos, gLights[r.lightIndex].clusterId,
                        visible ? 1.0 : 0.0);
 ```
+
+---
+
+## Dynamic Lights
+
+When a light moves or appears, the network keeps predicting the visibility it learned before, until enough shadow rays have shown otherwise. The guided estimator stays unbiased, but a light wrongly believed hidden is rarely selected: noise first, and few training samples to correct it. The host knows which light changed, so it can say so:
+
+```cpp
+cfg.maxTrackedLights = 4096;             // LightPos: number of light ids. LightCluster: any value > 0 tracks every cluster
+session.notifyLightChanged(lightId);     // moved, switched on, id given to another light, or a door opened in front of it
+session.notifyLightRemoved(lightId);     // gone: no floor to raise any more
+```
+
+The visibility floor of that light goes up to `changedLightVisibility` (0.5, what an untrained network answers) and back down to `minVisibility` over the next `changedLightSteps` (32) training steps. `recordQuery*` and `CpuNvcSession::queryVisibility` apply it by themselves; in `LightPos` mode the query names its light with `flags = NvcQuery::trackedLight(id)`.
+
+Shaders that evaluate the network inline read the same state from `session.lightStateBuffer()`. Record `session.recordLightUpdates(cmd)` before them, every frame, then:
+
+```slang
+CynvcParams nvc = gNvcParams[0];
+nvc.minVisibility = cynvcLightVisibilityFloor(gLightState, lightId, nvc.minVisibility); // LightCluster: the cluster id
+float vis = cynvcEvaluateVisibility(nvc, gEvalDesc[0], net, hit.position, light.pos, light.clusterId);
+float pGuided = cynvcGuidedTargetPdf(pUnocc, vis, nvc.minVisibility);
+// ... and keep the shadow rays that teach the network the new light:
+acceptProb = cynvcBoostedAcceptProb(acceptProb, cynvcLightBoost(gLightState, winnerId));
+```
+
+Mean squared error over the 8 frames after a light moved into a dark room of the test building (CPU): `LightCluster` 0.124 → 0.009, `LightPos` 0.13 → 0.035. In a room that other lights already light, `LightCluster` goes from 1.40 to 0.043 and `LightPos` does not change: it generalises from the neighbouring lights. The raised floor also spends shadow rays on points where the light really is hidden, so the 16 frames after that can be slightly noisier than without it.
 
 ---
 

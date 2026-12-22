@@ -59,6 +59,13 @@ uint32_t computeOutputDim(const NvcConfig& cfg) noexcept {
     return 1u;
 }
 
+uint32_t trackedLightCapacity(const NvcConfig& cfg) noexcept {
+    if (cfg.maxTrackedLights == 0u) {
+        return 0u;
+    }
+    return (cfg.encodingMode == EncodingMode::LightCluster) ? cfg.clusterCount : cfg.maxTrackedLights;
+}
+
 Status validateConfig(const NvcConfig& cfg) {
     if (static_cast<uint32_t>(cfg.preset) > static_cast<uint32_t>(NvcPreset::Lite)) {
         return invalid("Unknown NvcPreset");
@@ -103,6 +110,15 @@ Status validateConfig(const NvcConfig& cfg) {
     }
     if (!std::isfinite(cfg.outputLayerInitScale) || cfg.outputLayerInitScale <= 0.0f) {
         return invalid("outputLayerInitScale must be finite and > 0");
+    }
+    if (cfg.maxTrackedLights > kMaxTrackedLights) {
+        return invalid("maxTrackedLights must be at most " + std::to_string(kMaxTrackedLights));
+    }
+    if (!(cfg.changedLightVisibility >= 0.0f) || cfg.changedLightVisibility > 1.0f) {
+        return invalid("changedLightVisibility must be in [0, 1]");
+    }
+    if (cfg.changedLightSteps == 0u || cfg.changedLightSteps > kMaxChangedLightSteps) {
+        return invalid("changedLightSteps must be in [1, 65536]");
     }
     return Status::success();
 }

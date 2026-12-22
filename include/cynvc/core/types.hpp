@@ -69,7 +69,11 @@ struct NvcQuery {
     float shadingPos[3] = {0.0f, 0.0f, 0.0f};
     uint32_t clusterId = 0; // Active cluster index in LightCluster mode (metadata in LightPos)
     float lightPos[3] = {0.0f, 0.0f, 0.0f};
+    // LightPos mode with light tracking: trackedLight(id), so that the visibility floor follows the
+    // changes of that light. 0 = no light.
     uint32_t flags = 0;
+
+    [[nodiscard]] static constexpr uint32_t trackedLight(uint32_t lightId) noexcept { return lightId + 1u; }
 };
 static_assert(sizeof(NvcQuery) == 32, "NvcQuery must match Slang CynvcQuery (32 bytes)");
 

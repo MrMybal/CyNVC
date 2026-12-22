@@ -6,6 +6,7 @@
 #include "cynnl/core/grad_check.hpp"
 #include "cynnl/core/network.hpp"
 #include "cynvc/core/config.hpp"
+#include "cynvc/core/light_tracker.hpp"
 #include "cynvc/core/types.hpp"
 
 #include <cstdint>
@@ -57,6 +58,18 @@ public:
                                                                bool checkEncodingParams = false,
                                                                const cynnl::GradCheckOptions& opt = {}) const;
 
+    // Dynamic lights (NvcConfig::maxTrackedLights > 0). The network keeps predicting the old light
+    // until it has seen the new one: call notifyLightChanged() when a light moved, appeared or took
+    // over an id, or when something in front of it changed. queryVisibility() then raises its floor,
+    // and lets it back down over the next training steps. In LightCluster mode the id is the cluster.
+    Status notifyLightChanged(uint32_t lightId) { return lightTracker_.markChanged(lightId); }
+    Status notifyLightRemoved(uint32_t lightId) { return lightTracker_.markRemoved(lightId); }
+    [[nodiscard]] const LightChangeTracker& lightTracker() const noexcept { return lightTracker_; }
+    // Floor to give guidedTargetPdf() for this light: minVisibility unless it changed recently.
+    [[nodiscard]] float lightVisibilityFloor(uint32_t lightId) const noexcept {
+        return lightTracker_.floor(lightId, cfg_.minVisibility);
+    }
+
     // Freezing weights turns trainStep() into a deterministic no-op (returns 0.0f).
     void setWeightsFrozen(bool frozen) noexcept { frozen_ = frozen; }
     [[nodiscard]] bool weightsFrozen() const noexcept { return frozen_; }
@@ -78,6 +91,7 @@ private:
     NvcConfig cfg_{};
     NvcGpuParams gpuParams_{};
     cynnl::CpuNetwork network_;
+    LightChangeTracker lightTracker_;
     bool frozen_ = false;
     uint64_t trainSteps_ = 0;
 

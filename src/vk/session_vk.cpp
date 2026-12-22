@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace cynvc::vk {
 
@@ -29,6 +31,7 @@ struct PostprocessPushConstants {
     uint32_t useIndirectCount = 0;
     uint32_t applyDefensiveFloor = 1;
     uint32_t allClusters = 0;
+    uint32_t trackLights = 0;
 };
 
 struct SubsamplePushConstants {
@@ -93,9 +96,15 @@ struct VkNvcSession::Impl {
     cynnl::vk::GpuBuffer dummyCountBuf;     // uint32_t[1] (bound when !useIndirectCount)
     cynnl::vk::GpuBuffer bceLossBuf;        // float[1] (accumulated via CAS atomic add)
     cynnl::vk::GpuBuffer bceLossReadbackBuf;// host-visible float[1]
+    cynnl::vk::GpuBuffer lightStateBuf;     // LightChangeTracker::words() (empty without tracking)
     uint64_t ownDeviceBytes = 0;
 
     cynnl::vk::SyncScope syncScope{};
+
+    LightChangeTracker lights;
+    std::vector<uint32_t> dirtyLights;      // ids marked since the last upload
+    bool lightStateUploaded = false;
+    uint32_t uploadedLightStep = 0;
 
     // Entry barrier of every record* call, as in CyNNL: the host's scope plus this session's own
     // compute and transfer work, so that a narrow scope still orders consecutive calls.
@@ -131,6 +140,61 @@ struct VkNvcSession::Impl {
         ctx.barrierComputeToIndirectAndCompute(cmd);
         return Status::success();
     }
+    // Uploads the light state words that changed. The copies travel in the command buffer
+    // (vkCmdUpdateBuffer), so frames in flight keep the state they were recorded with.
+    [[nodiscard]] bool lightStateIsStale() const noexcept {
+        return !lights.words().empty() &&
+               (!lightStateUploaded || !dirtyLights.empty() || uploadedLightStep != lights.words()[0]);
+    }
+    void recordLightState(VkCommandBuffer cmd) {
+        if (!lightStateIsStale()) {
+            return;
+        }
+        const std::span<const uint32_t> words = lights.words();
+        auto update = [&](size_t first, size_t count) {
+            constexpr size_t kMaxWords = 65536u / sizeof(uint32_t); // limit of vkCmdUpdateBuffer
+            for (size_t done = 0; done < count; done += kMaxWords) {
+                const size_t n = std::min(count - done, kMaxWords);
+                ctx.table().vkCmdUpdateBuffer(cmd, lightStateBuf.handle(), (first + done) * sizeof(uint32_t),
+                                              n * sizeof(uint32_t), words.data() + first + done);
+            }
+        };
+        if (!lightStateUploaded) {
+            update(0u, words.size());
+        } else {
+            update(0u, kLightStateHeaderWords);
+            // Close neighbours travel together: one copy of a few unchanged words beats many commands.
+            constexpr uint32_t kMaxGap = 64u;
+            std::sort(dirtyLights.begin(), dirtyLights.end());
+            for (size_t i = 0; i < dirtyLights.size();) {
+                size_t last = i;
+                while (last + 1u < dirtyLights.size() && dirtyLights[last + 1u] - dirtyLights[last] <= kMaxGap) {
+                    ++last;
+                }
+                update(kLightStateHeaderWords + dirtyLights[i], dirtyLights[last] - dirtyLights[i] + 1u);
+                i = last + 1u;
+            }
+        }
+        dirtyLights.clear();
+        lightStateUploaded = true;
+        uploadedLightStep = words[0];
+        // The readers are this session's kernels and any shader stage of the host.
+        ctx.memoryBarrier(cmd,
+                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    }
+    // The light state bound to the finishing kernel, which reads it only when tracking is on.
+    [[nodiscard]] cynnl::vk::BufferSlice lightStateSlice() const noexcept {
+        return lights.words().empty() ? dummyCountBuf.slice() : lightStateBuf.slice();
+    }
+    // One training step was recorded: the boosts fade.
+    Status finishTrain(Status st) noexcept {
+        if (st.ok()) {
+            lights.advance();
+        }
+        return st;
+    }
+
     void dispatchCounted(VkCommandBuffer cmd) const noexcept {
         ctx.table().vkCmdDispatchIndirect(cmd, dispatchCmdBuf.handle(), 0u);
     }
@@ -186,6 +250,7 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
     impl->ctx = ctx;
     impl->cfg = info.config;
     impl->gpuParams = makeGpuParams(info.config);
+    impl->lights = LightChangeTracker(info.config);
     impl->maxQueryBatchSize = info.maxQueryBatchSize;
     impl->maxTrainBatchSize = info.enableTraining ? info.maxTrainBatchSize : 0u;
     impl->enableTraining = info.enableTraining;
@@ -230,7 +295,7 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
         return k.status();
     }
 
-    if (auto k = createKernel("postprocess_logits", "postprocessLogitsMain", 5u, sizeof(PostprocessPushConstants)); k.ok()) {
+    if (auto k = createKernel("postprocess_logits", "postprocessLogitsMain", 6u, sizeof(PostprocessPushConstants)); k.ok()) {
         impl->postprocessLogitsKernel = std::move(k.value());
     } else {
         return k.status();
@@ -314,6 +379,13 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
                            hostMem); !st.ok()) {
         return st;
     }
+    if (const auto words = impl->lights.words(); !words.empty()) {
+        if (auto st = allocBuf(impl->lightStateBuf, words.size_bytes(),
+                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | bdaBit,
+                               devMem); !st.ok()) {
+            return st;
+        }
+    }
     const uint32_t zero = 0u;
     if (auto st = impl->dummyCountBuf.uploadHost(&zero, sizeof(uint32_t)); !st.ok()) {
         return st;
@@ -385,6 +457,8 @@ Status VkNvcSession::recordQuery(VkCommandBuffer cmd,
 
     impl_->entryBarrier(cmd);
 
+    impl_->recordLightState(cmd);
+
     // 1. Pack NvcQuery[] -> FP32 network input buffer
     const std::array<cynnl::vk::BufferSlice, 4> prepBufs = {
         impl_->paramsBuf.slice(),
@@ -407,15 +481,17 @@ Status VkNvcSession::recordQuery(VkCommandBuffer cmd,
     impl_->ctx.barrierComputeToCompute(cmd);
 
     // 3. Postprocess raw logits -> sigmoid(z) + defensive lower floor v_min
-    const std::array<cynnl::vk::BufferSlice, 5> postBufs = {
+    const std::array<cynnl::vk::BufferSlice, 6> postBufs = {
         impl_->paramsBuf.slice(),
         queriesBuf,
         impl_->queryLogitsBuf.slice(),
         impl_->dummyCountBuf.slice(),
-        visOutBuf
+        visOutBuf,
+        impl_->lightStateSlice()
     };
     const PostprocessPushConstants postPc{
-        queryCount, 0u, applyDefensiveFloor ? 1u : 0u, allClusters ? 1u : 0u
+        queryCount, 0u, applyDefensiveFloor ? 1u : 0u, allClusters ? 1u : 0u,
+        impl_->lights.words().empty() ? 0u : 1u
     };
     if (auto st = impl_->postprocessLogitsKernel.bind(cmd, postBufs, &postPc, sizeof(postPc), &impl_->arena); !st.ok()) {
         return st;
@@ -445,6 +521,7 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
 
     impl_->entryBarrier(cmd);
 
+    impl_->recordLightState(cmd);
     if (auto st = impl_->recordBuildDispatch(cmd, indirectCountBuf, maxQueries); !st.ok()) {
         return st;
     }
@@ -473,15 +550,17 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
     impl_->ctx.barrierComputeToCompute(cmd);
 
     // 3. Postprocess logits -> visibility probabilities
-    const std::array<cynnl::vk::BufferSlice, 5> postBufs = {
+    const std::array<cynnl::vk::BufferSlice, 6> postBufs = {
         impl_->paramsBuf.slice(),
         queriesBuf,
         impl_->queryLogitsBuf.slice(),
         indirectCountBuf,
-        visOutBuf
+        visOutBuf,
+        impl_->lightStateSlice()
     };
     const PostprocessPushConstants postPc{
-        maxQueries, 1u, applyDefensiveFloor ? 1u : 0u, allClusters ? 1u : 0u
+        maxQueries, 1u, applyDefensiveFloor ? 1u : 0u, allClusters ? 1u : 0u,
+        impl_->lights.words().empty() ? 0u : 1u
     };
     if (auto st = impl_->postprocessLogitsKernel.bind(cmd, postBufs, &postPc, sizeof(postPc), &impl_->arena); !st.ok()) {
         return st;
@@ -585,9 +664,9 @@ Status VkNvcSession::recordTrain(VkCommandBuffer cmd,
     impl_->computeBceGradKernel.dispatchLinear(cmd, (static_cast<uint64_t>(sampleCount) + 255ull) / 256ull);
 
     // 4. CyNNL 0.4.0 Split Backward + Adam + EMA + FP16/CoopVec sync
-    return impl_->network.recordTrainBackward(cmd, impl_->trainInputBuf.slice(),
-                                              impl_->trainDLogitsBuf.slice(),
-                                              sampleCount, 0u, /*gradScale=*/1.0f);
+    return impl_->finishTrain(impl_->network.recordTrainBackward(cmd, impl_->trainInputBuf.slice(),
+                                                                 impl_->trainDLogitsBuf.slice(),
+                                                                 sampleCount, 0u, /*gradScale=*/1.0f));
 }
 
 Status VkNvcSession::recordTrainIndirect(VkCommandBuffer cmd,
@@ -659,10 +738,10 @@ Status VkNvcSession::recordTrainIndirect(VkCommandBuffer cmd,
     impl_->dispatchCounted(cmd);
 
     // 4. CyNNL 0.4.0 Split Backward Indirect + Adam + EMA + FP16/CoopVec sync
-    return impl_->network.recordTrainBackwardIndirect(cmd, impl_->trainInputBuf.slice(),
-                                                      impl_->trainDLogitsBuf.slice(),
-                                                      impl_->clampedCountBuf.slice(),
-                                                      maxSamples, 0u, /*gradScale=*/1.0f);
+    return impl_->finishTrain(impl_->network.recordTrainBackwardIndirect(cmd, impl_->trainInputBuf.slice(),
+                                                                         impl_->trainDLogitsBuf.slice(),
+                                                                         impl_->clampedCountBuf.slice(),
+                                                                         maxSamples, 0u, /*gradScale=*/1.0f));
 }
 
 Status VkNvcSession::recordSubsampleTrainBuffer(VkCommandBuffer cmd,
@@ -747,6 +826,42 @@ Result<float> VkNvcSession::readLastBceLoss(VkQueue queue, VkCommandPool cmdPool
         return dl;
     }
     return loss;
+}
+
+Status VkNvcSession::notifyLightChanged(uint32_t lightId) {
+    if (!impl_) return Status::error(StatusCode::InvalidArgument, "Session not initialized");
+    if (auto st = impl_->lights.markChanged(lightId); !st.ok()) {
+        return st;
+    }
+    impl_->dirtyLights.push_back(lightId);
+    return Status::success();
+}
+
+Status VkNvcSession::notifyLightRemoved(uint32_t lightId) {
+    if (!impl_) return Status::error(StatusCode::InvalidArgument, "Session not initialized");
+    if (auto st = impl_->lights.markRemoved(lightId); !st.ok()) {
+        return st;
+    }
+    impl_->dirtyLights.push_back(lightId);
+    return Status::success();
+}
+
+const LightChangeTracker& VkNvcSession::lightTracker() const noexcept {
+    static const LightChangeTracker kNone{};
+    return impl_ ? impl_->lights : kNone;
+}
+
+Status VkNvcSession::recordLightUpdates(VkCommandBuffer cmd) {
+    if (!impl_) return Status::error(StatusCode::InvalidArgument, "Session not initialized");
+    if (impl_->lightStateIsStale()) {
+        impl_->entryBarrier(cmd);
+        impl_->recordLightState(cmd);
+    }
+    return Status::success();
+}
+
+cynnl::vk::BufferSlice VkNvcSession::lightStateBuffer() const noexcept {
+    return (impl_ && !impl_->lights.words().empty()) ? impl_->lightStateBuf.slice() : cynnl::vk::BufferSlice{};
 }
 
 cynnl::vk::BufferSlice VkNvcSession::paramsBuffer() const noexcept {

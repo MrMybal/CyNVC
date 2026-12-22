@@ -12,6 +12,8 @@ namespace cynvc {
 
 inline constexpr uint32_t kMinClusterCount = 1u;
 inline constexpr uint32_t kMaxClusterCount = 64u; // Matches CyNNL CoopVec inline output limit
+inline constexpr uint32_t kMaxTrackedLights = 1u << 20u;
+inline constexpr uint32_t kMaxChangedLightSteps = 65536u;
 
 struct NvcConfig {
     NvcPreset preset = NvcPreset::Balanced;
@@ -51,6 +53,16 @@ struct NvcConfig {
 
     uint64_t seed = 42;
 
+    // Lights that move, appear or disappear (notifyLightChanged / notifyLightRemoved).
+    // Number of light ids that can be marked in LightPos mode, 0 = off. In LightCluster mode the ids
+    // are the clusters: any value above 0 tracks all of them.
+    uint32_t maxTrackedLights = 0;
+    // Visibility floor of a light right after a change (at least minVisibility). 0.5 is what an
+    // untrained network answers; 1 ignores the network until it has learned the light again.
+    float changedLightVisibility = 0.5f;
+    // Training steps after which the floor is back to minVisibility.
+    uint32_t changedLightSteps = 32;
+
     // Convenience preset builders.
     [[nodiscard]] static NvcConfig fromPreset(NvcPreset preset,
                                               EncodingMode mode = EncodingMode::LightPos,
@@ -62,6 +74,9 @@ struct NvcConfig {
 // Computes raw network input/output dimensions for a given NvcConfig.
 [[nodiscard]] uint32_t computeInputDim(const NvcConfig& cfg) noexcept;
 [[nodiscard]] uint32_t computeOutputDim(const NvcConfig& cfg) noexcept;
+
+// Number of ids notifyLightChanged() accepts: maxTrackedLights, or the clusters in LightCluster mode.
+[[nodiscard]] uint32_t trackedLightCapacity(const NvcConfig& cfg) noexcept;
 
 // Builds the matching CyNNL 0.4.0 NetworkConfig (LossType::External, outputActivation = None
 // because CyNVC computes exact BCE on logits via Split Forward/Backward).

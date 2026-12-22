@@ -34,7 +34,7 @@ public struct CynvcQuery {
     public float3 shadingPos;
     public uint clusterId;
     public float3 lightPos;
-    public uint flags;
+    public uint flags; // LightPos mode with light tracking: light id + 1, 0 = no light
 };
 
 // 32-byte online training sample matching C++ cynvc::NvcTrainSample.
@@ -146,6 +146,55 @@ public float cynvcGuidedTargetPdf(float unoccludedTargetPdf, float predictedVis,
     float v = isfinite(predictedVis) ? clamp(predictedVis, 0.0, 1.0) : 0.0;
     float vFloor = clamp(minVisibility, 1e-4, 1.0);
     return unoccludedTargetPdf * max(v, vFloor);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lights that moved, appeared or disappeared (NvcConfig::maxTrackedLights > 0). lightState is
+// VkNvcSession::lightStateBuffer(), a StructuredBuffer<uint> or CynnlArrayAt<uint>; ids are the
+// host's light ids in LightPos mode, cluster ids in LightCluster mode. Same arithmetic as C++
+// cynvc::LightChangeTracker. Typical use in a guided selection loop:
+//   nvcParams.minVisibility = cynvcLightVisibilityFloor(lightState, lightIdx, gNvcParams[0].minVisibility);
+// before cynvcEvaluateVisibility* and cynvcGuidedTargetPdf, and for the shadow ray of the winner:
+//   acceptProb = cynvcBoostedAcceptProb(acceptProb, cynvcLightBoost(lightState, winnerIdx));
+// ---------------------------------------------------------------------------------------------
+public static const uint CYNVC_LIGHT_STATE_HEADER = 4u; // step, boost duration, raised floor, id count
+
+// 1 right after a change, then linearly down to 0 over the training steps that follow.
+public float cynvcLightBoost<TWords : ICynnlArray<uint>>(TWords lightState, uint lightId) {
+    if (lightId >= lightState[3u]) {
+        return 0.0;
+    }
+    uint stamp = lightState[CYNVC_LIGHT_STATE_HEADER + lightId];
+    if (stamp == 0u) {
+        return 0.0;
+    }
+    uint age = lightState[0u] + 1u - stamp;
+    uint duration = lightState[1u];
+    return (age < duration) ? 1.0 - float(age) / float(duration) : 0.0;
+}
+
+// Visibility floor of a light: minVisibility, or more while the network has to learn it again.
+public float cynvcLightVisibilityFloor<TWords : ICynnlArray<uint>>(TWords lightState, uint lightId, float minVisibility) {
+    float boost = cynvcLightBoost(lightState, lightId);
+    if (!(boost > 0.0)) {
+        return minVisibility;
+    }
+    float top = max(asfloat(lightState[2u]), minVisibility);
+    return minVisibility + (top - minVisibility) * boost;
+}
+
+// Probability of keeping a shadow ray for training: acceptProb without boost, 1 at full boost.
+public float cynvcBoostedAcceptProb(float acceptProb, float boost) {
+    float p = clamp(acceptProb, 0.0, 1.0);
+    return p + (1.0 - p) * clamp(boost, 0.0, 1.0);
+}
+
+// Id whose boost applies to a query (0xFFFFFFFF = none), see C++ cynvc::trackedLightId().
+public uint cynvcTrackedLightId(CynvcParams p, CynvcQuery q) {
+    if (p.encodingMode == CYNVC_MODE_LIGHT_CLUSTER) {
+        return min(q.clusterId, max(p.outputDim, 1u) - 1u);
+    }
+    return q.flags - 1u;
 }
 
 // Streams one candidate light into an unbiased WRS/RIS reservoir.
