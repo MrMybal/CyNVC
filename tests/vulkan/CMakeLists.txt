@@ -54,6 +54,21 @@ cynnl_add_slang_shader(
     OUTPUT_DIR "${CYNVC_TEST_SHADER_GEN_DIR}"
     DEPENDS ${CYNVC_PUBLIC_SLANG_DEPS}
 )
+# Preset-specialized CoopVec path (cynvcEvaluateVisibilityCoopVecFixed)
+cynnl_add_slang_shader(
+    NAME test_inline_fixed_coopvec
+    SOURCE "${PROJECT_SOURCE_DIR}/shaders/kernels/test_inline_fixed_coopvec.slang"
+    ENTRY evalInlineFixedMain
+    STAGE compute
+    PROFILE spirv_1_6
+    CAPABILITIES spvCooperativeVectorNV
+    DEFINES CYNVC_COOPVEC=1
+    NAMESPACE "cynvc::test_shaders"
+    INCLUDE_DIRS "${CYNVC_PUBLIC_SLANG_DIR}"
+    EXTRA_ARGS -fvk-use-scalar-layout
+    OUTPUT_DIR "${CYNVC_TEST_SHADER_GEN_DIR}"
+    DEPENDS ${CYNVC_PUBLIC_SLANG_DEPS}
+)
 # Host-side read of the light state (cynvcLightVisibilityFloor, cynvcLightBoost)
 cynnl_add_slang_shader(
     NAME test_light_state
@@ -77,7 +92,7 @@ set(_cynvc_vk_test_sources
     test_vk_training.cpp
 )
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_vk_multi_room.cpp" AND EXISTS "${PROJECT_SOURCE_DIR}/src/vk/multi_room_renderer.cpp")
-    list(APPEND _cynvc_vk_test_sources test_vk_multi_room.cpp)
+    list(APPEND _cynvc_vk_test_sources test_vk_clusters.cpp test_vk_multi_room.cpp)
 endif()
 
 add_executable(cynvc-tests-vulkan
@@ -86,6 +101,7 @@ add_executable(cynvc-tests-vulkan
     "${test_inline_bda_fp16_SPV_HEADER}"
     "${test_inline_bound_coopvec_SPV_HEADER}"
     "${test_inline_bda_coopvec_SPV_HEADER}"
+    "${test_inline_fixed_coopvec_SPV_HEADER}"
     "${test_light_state_SPV_HEADER}"
 )
 target_include_directories(cynvc-tests-vulkan PRIVATE "${CYNVC_TEST_SHADER_GEN_DIR}")

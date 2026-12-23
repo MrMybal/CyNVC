@@ -244,9 +244,12 @@ Result<FrameRenderStats> MultiRoomVkRenderer::renderFrame(VkQueue queue,
         bindings[cynnl::vk::InlineBinding::CoopBiases]
     };
 
+    // The CoopVec kernel is compiled for one network: 32 padded inputs and 32 hidden neurons (LightPos,
+    // Balanced preset). The matrices of any other one, LightCluster included, do not have its sizes.
+    const uint32_t paddedInput = (session.network().encodedDim() + 15u) & ~15u;
     const bool useCoopVec = useCoopVecIfAvailable && impl_->hasCoopVecKernel &&
                             (session.activeInferBackend() == cynnl::ExecutionBackend::GpuCoopVec) &&
-                            (session.network().encodedDim() <= 32u && session.network().config().mlp.hiddenWidth == 32u);
+                            (paddedInput == 32u && session.network().config().mlp.hiddenWidth == 32u);
     auto& kernel = useCoopVec ? impl_->wrsCoopVecKernel : impl_->wrsFp16Kernel;
 
     RenderPushConstants pc{};

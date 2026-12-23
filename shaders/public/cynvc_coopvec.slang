@@ -10,6 +10,7 @@ module cynvc_coopvec;
 
 __exported import cynnl_inline_eval_coopvec;
 __exported import cynvc_common;
+import cynnl_mlp_inline;
 
 public float cynvcEvaluateVisibilityLogit(
     CynvcParams p,
@@ -119,6 +120,7 @@ public void cynvcEvaluateClusterVisibilities(
 
 // Fast preset-specialized CoopVec MLP evaluation from a pre-encoded feature vector
 // (avoids duplicating cynnlInlineEncodeFp16 when dispatching between presets).
+// PadIn must be desc.paddedEncodedDim and HidN desc.hiddenWidth. Every cluster count works (1 to 64).
 public float cynvcEvalCoopVecMlpFixed<int PadIn, int HidN>(
     CynvcParams p,
     CynnlInlineEvalDesc desc,
@@ -142,11 +144,20 @@ public float cynvcEvalCoopVecMlpFixed<int PadIn, int HidN>(
         h = cynnlCoopVecLayer<HidN, HidN>(
             h, net.coopLayers[l], 0u, 0u, 0u, opt, net.coopWeights, net.coopBiases, ap);
     }
-    CoopVec<half, 16> y = cynnlCoopVecLayer<HidN, 16>(
-        h, net.coopLayers[desc.numLayers - 1u], 0u, 0u, 0u, opt, net.coopWeights, net.coopBiases, ap);
 
-    uint ch = (p.encodingMode == CYNVC_MODE_LIGHT_CLUSTER) ? min(clusterId, 15u) : 0u;
-    float logit = float(y[int(ch)]);
+    // Last layer: the row of one channel, from the FP16 weights. The matrix of a CoopVec layer can only
+    // be read with the width it was written with, which depends on the cluster count, and choosing
+    // that width at run time makes a WRS loop much slower (20 -> 33 ms for 32 candidates at 720p).
+    uint ch = (p.encodingMode == CYNVC_MODE_LIGHT_CLUSTER) ? min(clusterId, max(desc.outputDim, 1u) - 1u) : 0u;
+    CynnlLayerDesc last = net.mlpLayers[desc.numLayers - 1u];
+    float acc = (last.useBias != 0u) ? cynnlLoadHalfAsFloat(net.mlpFp16, last.biasOffset + ch) : 0.0;
+    uint row = last.weightOffset + ch * uint(HidN);
+    [ForceUnroll]
+    for (int i = 0; i < HidN; i += 2) {
+        float2 w = cynnlLoadHalf2AsFloat2(net.mlpFp16, row + uint(i));
+        acc += w.x * float(h[i]) + w.y * float(h[i + 1]);
+    }
+    float logit = cynnlActivateForward(last.activation, acc, ap);
     return applyDefensiveFloor ? cynvcEffectiveVisibility(logit, p.minVisibility)
                                : cynvcStableSigmoid(logit);
 }

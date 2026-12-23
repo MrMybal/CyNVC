@@ -16,7 +16,7 @@ By weighting WRS / ReSTIR DI candidates by $\max(V_{\text{ema}}(x, l), v_{\min})
     $$\mathcal{L}_{\text{BCE}}(z, y) = \max(z, 0) - z y + \ln(1 + e^{-|z|}), \qquad \frac{\partial \mathcal{L}_{\text{BCE}}}{\partial z} = \sigma(z) - y$$
     Overflow-free and non-saturating (a door suddenly opening produces a full gradient even from confident occluded predictions).
   - **Fused Encoding + MLP inference** (`enableFusedInference = true`, FP16 `half2` `HashGrid3D`) with direct & indirect dispatches (`recordQueryIndirect`, `recordTrainIndirect`). Every pass of an indirect call is dispatched for the GPU count, so a capacity sized for the worst frame costs nothing.
-  - **Unified Inline Slang API (`import cynvc;` / `import cynvc_coopvec;`)**: wraps CyNNL 0.4.0's `cynnlEvalInline` over both **Buffer Device Address** (`CynnlInlineAddresses`, zero network descriptors!) and bound descriptors (`CynnlInlineBuffers`), plus a preset-specialized `cynvcEvaluateVisibilityCoopVecFixed<PadIn, HidN>` fast path for inner WRS/ReSTIR loops.
+  - **Unified Inline Slang API (`import cynvc;` / `import cynvc_coopvec;`)**: wraps CyNNL 0.4.0's `cynnlEvalInline` over both **Buffer Device Address** (`CynnlInlineAddresses`, zero network descriptors!) and bound descriptors (`CynnlInlineBuffers`), plus a preset-specialized `cynvcEvaluateVisibilityCoopVecFixed<PadIn, HidN>` fast path for inner WRS/ReSTIR loops (any cluster count; it also reads the bound `MlpLayers` and `MlpFp16` buffers).
   - **Cyngine-native non-blocking conventions**: `ExternalVkContext`, `IParallelExecutor`, `setHostAllocator`, `StagingRange` non-blocking upload/download/reinit, `setWeightsFrozen`, `SpirvLibrary` (`CYNVC_EMBED_SPIRV=OFF`), and Slang flags `-profile spirv_1_6 -fvk-use-scalar-layout -fvk-use-entrypoint-name`.
 - **Two Encoding Modes**:
   - **`EncodingMode::LightPos`** *(recommended for 100–10,000+ moving/dynamic lights)*:
@@ -56,13 +56,13 @@ CyNVC/
 ├── shaders/
 │   ├── public/                      # cynvc_common.slang, cynvc.slang, cynvc_coopvec.slang
 │   └── kernels/                     # build_dispatch, prepare_queries, postprocess_logits, prepare_train_samples,
-│                                    # compute_bce_grad, record_train_samples, multi_room_*, test_inline_eval, test_light_state
+│                                    # compute_bce_grad, record_train_samples, multi_room_*, test_inline_*, test_light_state
 ├── src/
 │   ├── core/                        # Pure C++20 reference implementation
 │   └── vk/                          # Vulkan 1.3/1.4 runtime + programs.inc + Slang compilation
 ├── tests/
 │   ├── cpu/                         # BCE finite-diff grad check, strict WRS unbiasedness, ROC/Brier, door adapt
-│   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, changed lights, 1024-light building
+│   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, changed lights, cluster counts, 1024-light building
 └── bench/                           # cynvc-bench (--dump-images <dir>, 1080p/1440p & 1024-light benchmarks)
 ```
 
