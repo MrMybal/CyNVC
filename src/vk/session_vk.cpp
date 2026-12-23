@@ -43,9 +43,14 @@ struct SubsamplePushConstants {
     uint32_t seedHi = 0;
 };
 
-Result<std::span<const uint32_t>> resolveProgramSpirv(const IShaderBinarySource* source,
+// The source of the session, then that of the context, then the embedded SPIR-V.
+Result<std::span<const uint32_t>> resolveProgramSpirv(const cynnl::vk::VkContext& ctx,
+                                                      const IShaderBinarySource* sessionSource,
                                                       std::string_view name) {
-    if (source != nullptr) {
+    for (const IShaderBinarySource* source : {sessionSource, ctx.shaderSource()}) {
+        if (source == nullptr) {
+            continue;
+        }
         auto s = source->spirv(name);
         if (!s.empty()) {
             if (auto st = validateSpirv(s, name); !st.ok()) {
@@ -60,7 +65,8 @@ Result<std::span<const uint32_t>> resolveProgramSpirv(const IShaderBinarySource*
     }
     return Status::error(StatusCode::Unsupported,
         "CyNVC SPIR-V program '" + std::string(name) +
-        "' not found (built with CYNVC_EMBED_SPIRV=OFF and not provided by shaderSource)");
+        "' not found (built with CYNVC_EMBED_SPIRV=OFF, and neither the shaderSource of the session nor that "
+        "of the context has it)");
 }
 
 } // namespace
@@ -291,7 +297,7 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
     // Helper to build CyNVC compute kernels from shaderSource or embedded SPIR-V.
     auto createKernel = [&](std::string_view progName, const char* entry,
                             uint32_t storageBuffers, uint32_t pcBytes) -> Result<cynnl::vk::ComputeKernel> {
-        auto spvRes = resolveProgramSpirv(info.shaderSource, progName);
+        auto spvRes = resolveProgramSpirv(ctx, info.shaderSource, progName);
         if (!spvRes.ok()) {
             return spvRes.status();
         }

@@ -101,6 +101,7 @@ set(_cynvc_vk_test_sources
     test_vk_indirect.cpp
     test_vk_lights.cpp
     test_vk_params.cpp
+    test_vk_shader_source.cpp
     test_vk_parity.cpp
     test_vk_sync.cpp
     test_vk_training.cpp

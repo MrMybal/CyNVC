@@ -29,11 +29,12 @@ struct VkNvcSessionCreateInfo {
     bool enableDeviceAddressBuffers = true; // Enables CynnlInlineAddresses BDA when device supports BDA + int64
     uint32_t maxFramesInFlight = 0;         // Forwarded to CyNNL VkNetwork & DescriptorArena
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
-    // Optional external SPIR-V source for CyNVC's compute programs (required when CYNVC_EMBED_SPIRV=OFF).
+    // Source of CyNVC's compute programs, asked before the shaderSource of the context and the embedded
+    // SPIR-V. With CYNVC_EMBED_SPIRV=OFF, one of the two sources is required.
     const IShaderBinarySource* shaderSource = nullptr;
 };
 
-// Non-owning Vulkan 1.3/1.4 online Neural Visibility Cache session built on CyNNL 0.4.0.
+// Non-owning Vulkan 1.3/1.4 online Neural Visibility Cache session built on CyNNL.
 // Supports:
 //   1. Wavefront batched / indirect visibility queries (CoopMat / CoopVec / DP4a / FP16)
 //   2. Zero-copy inline shader evaluation via `import cynvc;` (BDA CynnlInlineAddresses & bound CynnlInlineBuffers)

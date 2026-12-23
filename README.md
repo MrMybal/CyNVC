@@ -93,6 +93,16 @@ cmake -S . -B build/vk-external -DCYNVC_ENABLE_VULKAN=ON -DCYNVC_EMBED_SPIRV=OFF
 cmake --build build/vk-external --config Release --parallel
 ```
 
+The programs then come from `VkNvcSessionCreateInfo::shaderSource`, or else from the `shaderSource` of the CyNNL context. One source can serve both libraries: a `cynvc::vk::SpirvLibrary` forwards the names it does not own to the next source.
+
+```cpp
+cynnl::vk::SpirvLibrary forCyNNL;            // Shaders/CyNNL/*.spv
+cynvc::vk::SpirvLibrary programs(&forCyNNL); // Shaders/CyNVC/*.spv
+forCyNNL.loadDirectory("Shaders/CyNNL", true);
+programs.loadDirectory("Shaders/CyNVC", true);
+externalContext.shaderSource = &programs;    // must outlive every object of this context
+```
+
 ### Dependencies
 
 CyNNL >= 0.4.2 is the only dependency. It is added with CyNNL's own `cynnl_import()`, so several libraries based on CyNNL fit in one build and share it: `-DCYNNL_DIR=<path>` for its sources (default `../CyNNL`), or `-DCYNVC_USE_INSTALLED_CYNNL=ON` for an installed package. The tests take doctest from CyNNL's `third_party`; nothing is downloaded.
