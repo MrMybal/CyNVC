@@ -98,8 +98,10 @@ cynnl_add_slang_shader(
 
 set(_cynvc_vk_test_sources
     main.cpp
+    test_vk_clusters.cpp
     test_vk_indirect.cpp
     test_vk_lights.cpp
+    test_vk_multi_room.cpp
     test_vk_params.cpp
     test_vk_shader_source.cpp
     test_vk_parity.cpp
@@ -107,9 +109,6 @@ set(_cynvc_vk_test_sources
     test_vk_training.cpp
     test_vk_world.cpp
 )
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_vk_multi_room.cpp" AND EXISTS "${PROJECT_SOURCE_DIR}/src/vk/multi_room_renderer.cpp")
-    list(APPEND _cynvc_vk_test_sources test_vk_clusters.cpp test_vk_multi_room.cpp)
-endif()
 
 add_executable(cynvc-tests-vulkan
     ${_cynvc_vk_test_sources}
@@ -122,7 +121,7 @@ add_executable(cynvc-tests-vulkan
     "${test_world_box_SPV_HEADER}"
 )
 target_include_directories(cynvc-tests-vulkan PRIVATE "${CYNVC_TEST_SHADER_GEN_DIR}")
-target_link_libraries(cynvc-tests-vulkan PRIVATE cynvc::vk cynnl::vk_headless doctest::doctest)
+target_link_libraries(cynvc-tests-vulkan PRIVATE cynvc::vk cynvc_test_renderer cynnl::vk_headless doctest::doctest)
 get_target_property(_cynvc_spv_dir cynvc_vk CYNVC_SPIRV_OUTPUT_DIR)
 target_compile_definitions(cynvc-tests-vulkan PRIVATE CYNVC_SPIRV_DIR="${_cynvc_spv_dir}")
 cynvc_configure_target(cynvc-tests-vulkan)

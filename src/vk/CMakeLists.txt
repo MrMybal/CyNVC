@@ -79,77 +79,6 @@ ${_cynvc_builtin_entries}};
 
 add_custom_target(cynvc_spirv ALL DEPENDS ${CYNVC_SPIRV_FILES})
 
-# Multi-room Vulkan Compute validation/benchmark shaders (Phase 3)
-set(_cynvc_extra_vk_sources "")
-set(_cynvc_extra_vk_headers "")
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/multi_room_renderer.cpp")
-    set(_cynvc_mr_deps
-        ${CYNVC_PUBLIC_SLANG_DEPS}
-        "${PROJECT_SOURCE_DIR}/shaders/kernels/multi_room_scene.slang"
-    )
-    cynnl_add_slang_shader(
-        NAME multi_room_gt
-        SOURCE "${PROJECT_SOURCE_DIR}/shaders/kernels/multi_room_render.slang"
-        ENTRY renderGroundTruthMain
-        STAGE compute
-        PROFILE spirv_1_6
-        NAMESPACE "cynvc::shaders"
-        INCLUDE_DIRS "${CYNVC_PUBLIC_SLANG_DIR}" "${PROJECT_SOURCE_DIR}/shaders/kernels"
-        EXTRA_ARGS -fvk-use-scalar-layout
-        OUTPUT_DIR "${CYNVC_SPIRV_OUTPUT_DIR}"
-        OUTPUT_HEADER "${CYNVC_SHADER_GEN_DIR}/multi_room_gt_spv.hpp"
-        DEPENDS ${_cynvc_mr_deps}
-    )
-    cynnl_add_slang_shader(
-        NAME multi_room_wrs_fp16
-        SOURCE "${PROJECT_SOURCE_DIR}/shaders/kernels/multi_room_render.slang"
-        ENTRY renderWrsMain
-        STAGE compute
-        PROFILE spirv_1_6
-        NAMESPACE "cynvc::shaders"
-        INCLUDE_DIRS "${CYNVC_PUBLIC_SLANG_DIR}" "${PROJECT_SOURCE_DIR}/shaders/kernels"
-        EXTRA_ARGS -fvk-use-scalar-layout
-        OUTPUT_DIR "${CYNVC_SPIRV_OUTPUT_DIR}"
-        OUTPUT_HEADER "${CYNVC_SHADER_GEN_DIR}/multi_room_wrs_fp16_spv.hpp"
-        DEPENDS ${_cynvc_mr_deps}
-    )
-    cynnl_add_slang_shader(
-        NAME multi_room_wrs_coopvec
-        SOURCE "${PROJECT_SOURCE_DIR}/shaders/kernels/multi_room_render.slang"
-        ENTRY renderWrsMain
-        STAGE compute
-        PROFILE spirv_1_6
-        CAPABILITIES spvCooperativeVectorNV
-        DEFINES CYNVC_COOPVEC=1
-        NAMESPACE "cynvc::shaders"
-        INCLUDE_DIRS "${CYNVC_PUBLIC_SLANG_DIR}" "${PROJECT_SOURCE_DIR}/shaders/kernels"
-        EXTRA_ARGS -fvk-use-scalar-layout
-        OUTPUT_DIR "${CYNVC_SPIRV_OUTPUT_DIR}"
-        OUTPUT_HEADER "${CYNVC_SHADER_GEN_DIR}/multi_room_wrs_coopvec_spv.hpp"
-        DEPENDS ${_cynvc_mr_deps}
-    )
-    cynnl_add_slang_shader(
-        NAME multi_room_heatmap_fp16
-        SOURCE "${PROJECT_SOURCE_DIR}/shaders/kernels/multi_room_render.slang"
-        ENTRY renderHeatmapMain
-        STAGE compute
-        PROFILE spirv_1_6
-        NAMESPACE "cynvc::shaders"
-        INCLUDE_DIRS "${CYNVC_PUBLIC_SLANG_DIR}" "${PROJECT_SOURCE_DIR}/shaders/kernels"
-        EXTRA_ARGS -fvk-use-scalar-layout
-        OUTPUT_DIR "${CYNVC_SPIRV_OUTPUT_DIR}"
-        OUTPUT_HEADER "${CYNVC_SHADER_GEN_DIR}/multi_room_heatmap_fp16_spv.hpp"
-        DEPENDS ${_cynvc_mr_deps}
-    )
-    list(APPEND _cynvc_extra_vk_sources multi_room_renderer.cpp)
-    list(APPEND _cynvc_extra_vk_headers
-        "${CYNVC_SHADER_GEN_DIR}/multi_room_gt_spv.hpp"
-        "${CYNVC_SHADER_GEN_DIR}/multi_room_wrs_fp16_spv.hpp"
-        "${CYNVC_SHADER_GEN_DIR}/multi_room_wrs_coopvec_spv.hpp"
-        "${CYNVC_SHADER_GEN_DIR}/multi_room_heatmap_fp16_spv.hpp"
-    )
-endif()
-
 set(_cynvc_embedded_sources "")
 if(CYNVC_EMBED_SPIRV)
     set(_cynvc_embedded_sources ${CYNVC_GENERATED_SHADER_HEADERS})
@@ -158,9 +87,7 @@ endif()
 add_library(cynvc_vk STATIC
     shader_source.cpp
     session_vk.cpp
-    ${_cynvc_extra_vk_sources}
     ${_cynvc_embedded_sources}
-    ${_cynvc_extra_vk_headers}
 )
 add_dependencies(cynvc_vk cynvc_spirv)
 target_compile_definitions(cynvc_vk PRIVATE CYNVC_EMBEDDED_SPIRV=$<BOOL:${CYNVC_EMBED_SPIRV}>)

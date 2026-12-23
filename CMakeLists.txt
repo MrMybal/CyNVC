@@ -111,7 +111,6 @@ add_library(cynvc_core STATIC
     src/core/light_tracker.cpp
     src/core/world_frame.cpp
     src/core/cpu_session.cpp
-    src/core/multi_room_scene.cpp
 )
 add_library(cynvc::core ALIAS cynvc_core)
 
@@ -148,6 +147,15 @@ elseif(CYNVC_ENABLE_VULKAN AND (CYNVC_BUILD_TESTS OR CYNVC_BUILD_BENCHMARKS))
     message(STATUS "CyNVC: cynnl::vk_headless unavailable (installed CyNNL package): Vulkan tests/benchmarks skipped")
 endif()
 
+set(_cynvc_build_benchmarks FALSE)
+if(CYNVC_BUILD_BENCHMARKS AND CYNVC_ENABLE_VULKAN AND CYNVC_HAS_VK_HEADLESS)
+    set(_cynvc_build_benchmarks TRUE)
+endif()
+
+if(CYNVC_BUILD_TESTS OR _cynvc_build_benchmarks)
+    add_subdirectory(tests/support)
+endif()
+
 if(CYNVC_BUILD_TESTS)
     enable_testing()
 
@@ -161,7 +169,7 @@ if(CYNVC_BUILD_TESTS)
         tests/cpu/test_cpu_session.cpp
         tests/cpu/test_multi_room_scene.cpp
     )
-    target_link_libraries(cynvc-tests-cpu PRIVATE cynvc::core doctest::doctest)
+    target_link_libraries(cynvc-tests-cpu PRIVATE cynvc::core cynvc_test_scene doctest::doctest)
     cynvc_configure_target(cynvc-tests-cpu)
     add_test(NAME cynvc-tests-cpu COMMAND cynvc-tests-cpu)
 
@@ -193,6 +201,6 @@ endif()
 # ---------------------------------------------------------------------------
 # Benchmarks
 # ---------------------------------------------------------------------------
-if(CYNVC_BUILD_BENCHMARKS AND CYNVC_ENABLE_VULKAN AND TARGET cynvc::vk AND CYNVC_HAS_VK_HEADLESS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
+if(_cynvc_build_benchmarks)
     add_subdirectory(bench)
 endif()

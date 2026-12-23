@@ -107,23 +107,23 @@ Result<MultiRoomVkRenderer> MultiRoomVkRenderer::create(const cynnl::vk::VkConte
         return cynnl::vk::ComputeKernel::create(ctx, kd);
     };
 
-    if (auto k = buildKernel(cynvc::shaders::getMultiRoomGtSpv(), "renderGroundTruthMain"); k.ok()) {
+    if (auto k = buildKernel(cynvc::test_shaders::getMultiRoomGtSpv(), "renderGroundTruthMain"); k.ok()) {
         impl->gtKernel = std::move(k.value());
     } else {
         return k.status();
     }
-    if (auto k = buildKernel(cynvc::shaders::getMultiRoomWrsFp16Spv(), "renderWrsMain"); k.ok()) {
+    if (auto k = buildKernel(cynvc::test_shaders::getMultiRoomWrsFp16Spv(), "renderWrsMain"); k.ok()) {
         impl->wrsFp16Kernel = std::move(k.value());
     } else {
         return k.status();
     }
-    if (auto k = buildKernel(cynvc::shaders::getMultiRoomHeatmapFp16Spv(), "renderHeatmapMain"); k.ok()) {
+    if (auto k = buildKernel(cynvc::test_shaders::getMultiRoomHeatmapFp16Spv(), "renderHeatmapMain"); k.ok()) {
         impl->heatmapKernel = std::move(k.value());
     } else {
         return k.status();
     }
     if (ctx.capabilities().supportsCoopVec) {
-        if (auto k = buildKernel(cynvc::shaders::getMultiRoomWrsCoopvecSpv(), "renderWrsMain"); k.ok()) {
+        if (auto k = buildKernel(cynvc::test_shaders::getMultiRoomWrsCoopvecSpv(), "renderWrsMain"); k.ok()) {
             impl->wrsCoopVecKernel = std::move(k.value());
             impl->hasCoopVecKernel = true;
         }

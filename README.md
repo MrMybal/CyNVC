@@ -49,16 +49,17 @@ CyNVC/
 ├── CMakeLists.txt                   # cynvc::core, cynvc::vk, tests, bench
 ├── CMakePresets.json                # cpu-release, cpu-debug, vk-release, vk-external-spirv
 ├── include/cynvc/
-│   ├── core/                        # types, config, encoding, bce_loss, wrs, light_tracker, world_frame, cpu_session, multi_room_scene
-│   └── vk/                          # shader_source (SpirvLibrary), session (VkNvcSession), multi_room_renderer
+│   ├── core/                        # types, config, encoding, bce_loss, wrs, light_tracker, world_frame, cpu_session
+│   └── vk/                          # shader_source (SpirvLibrary), session (VkNvcSession)
 ├── shaders/
 │   ├── public/                      # cynvc_common.slang, cynvc.slang, cynvc_coopvec.slang
 │   └── kernels/                     # build_dispatch, prepare_queries, postprocess_logits, prepare_train_samples,
-│                                    # compute_bce_grad, record_train_samples, multi_room_*, test_inline_*, test_light_state, test_world_box
+│                                    # compute_bce_grad, record_train_samples, test_inline_*, test_light_state, test_world_box
 ├── src/
 │   ├── core/                        # Pure C++20 reference implementation
 │   └── vk/                          # Vulkan 1.3/1.4 runtime + programs.inc + Slang compilation
 ├── tests/
+│   ├── support/                     # multi_room_scene, multi_room_renderer and their shaders (tests and bench only)
 │   ├── cmake/                       # CyNVC in one build with other libraries based on CyNNL
 │   ├── cpu/                         # BCE finite-diff grad check, strict WRS unbiasedness, ROC/Brier, door adapt, moving box, allocations
 │   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, changed lights, moving box, cluster counts, 1024-light building

@@ -24,6 +24,13 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../.." cynvc EXCLUDE_FROM_ALL)
 if(NOT TARGET cynvc::core)
     message(FATAL_ERROR "cynvc::core is missing")
 endif()
+# The scene of the tests and benchmarks stays out of what an application compiles and includes.
+file(GLOB_RECURSE _scene "${CMAKE_CURRENT_SOURCE_DIR}/../../../include/*multi_room*"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/*multi_room*"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/../../../shaders/*multi_room*")
+if(_scene)
+    message(FATAL_ERROR "the test scene is part of the library: ${_scene}")
+endif()
 foreach(_option IN ITEMS CYNNL_BUILD_BENCHMARKS CYNNL_ENABLE_VULKAN)
     if(NOT $CACHE{${_option}})
         message(FATAL_ERROR "CyNVC changed ${_option} in the application's cache")

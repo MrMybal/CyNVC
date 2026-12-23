@@ -1,5 +1,7 @@
 // Copyright (c) 2026 CyNVC Contributors
 // SPDX-License-Identifier: MIT
+//
+// Support of the tests and benchmarks (tests/support), not part of the library.
 
 #pragma once
 
