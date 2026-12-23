@@ -17,28 +17,41 @@ inline float clamp01(float v) noexcept {
     return std::clamp(v, 0.0f, 1.0f);
 }
 
+// Coordinate in [0, 1] of a position along one axis of the world box. The box is a torus: a point keeps
+// its coordinate when the box moves (WorldFrame). Without a move the wrap is 0 and changes nothing.
+inline float boxCoordinate(const NvcGpuParams& params, const float pos[3], int axis) noexcept {
+    const float u = clamp01((pos[axis] - params.worldMin[axis]) * params.worldInvExtent[axis]) + params.worldWrap[axis];
+    return (u > 1.0f) ? u - 1.0f : u;
+}
+
 } // namespace
+
+bool insideWorldBox(const NvcGpuParams& params, const float pos[3]) noexcept {
+    for (int a = 0; a < 3; ++a) {
+        const float t = (pos[a] - params.worldMin[a]) * params.worldInvExtent[a];
+        if (!(t >= 0.0f && t <= 1.0f)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 void packQueryInput(const NvcGpuParams& params,
                     const float shadingPos[3],
                     const float lightPos[3],
                     std::span<float> dst) noexcept {
-    const float sx = clamp01((shadingPos[0] - params.worldMin[0]) * params.worldInvExtent[0]);
-    const float sy = clamp01((shadingPos[1] - params.worldMin[1]) * params.worldInvExtent[1]);
-    const float sz = clamp01((shadingPos[2] - params.worldMin[2]) * params.worldInvExtent[2]);
-
-    dst[0] = sx;
-    dst[1] = sy;
-    dst[2] = sz;
+    for (int a = 0; a < 3; ++a) {
+        dst[a] = boxCoordinate(params, shadingPos, a);
+    }
 
     if (params.encodingMode == static_cast<uint32_t>(EncodingMode::LightCluster)) {
         return;
     }
 
     if (params.lightPosFeature == static_cast<uint32_t>(LightPosFeature::DualHashGrid)) {
-        dst[3] = clamp01((lightPos[0] - params.worldMin[0]) * params.worldInvExtent[0]);
-        dst[4] = clamp01((lightPos[1] - params.worldMin[1]) * params.worldInvExtent[1]);
-        dst[5] = clamp01((lightPos[2] - params.worldMin[2]) * params.worldInvExtent[2]);
+        for (int a = 0; a < 3; ++a) {
+            dst[3 + a] = boxCoordinate(params, lightPos, a);
+        }
         return;
     }
 

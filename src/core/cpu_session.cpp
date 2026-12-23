@@ -73,7 +73,7 @@ private:
 };
 
 CpuNvcSession::CpuNvcSession(const NvcConfig& cfg, cynnl::CpuNetwork net)
-    : cfg_(cfg), gpuParams_(makeGpuParams(cfg)), network_(std::move(net)), lightTracker_(cfg) {}
+    : cfg_(cfg), gpuParams_(makeGpuParams(cfg)), network_(std::move(net)), lightTracker_(cfg), world_(cfg) {}
 
 Result<CpuNvcSession> CpuNvcSession::create(const NvcConfig& cfg) {
     auto netCfgRes = buildNetworkConfig(cfg);
@@ -280,6 +280,22 @@ Result<float> CpuNvcSession::trainStep(std::span<const NvcTrainSample> samples) 
     ++trainSteps_;
     lightTracker_.advance();
     return loss;
+}
+
+Status CpuNvcSession::setOrigin(const Vec3d& origin) {
+    auto st = world_.setOrigin(origin);
+    if (st.ok()) {
+        world_.apply(gpuParams_);
+    }
+    return st;
+}
+
+Status CpuNvcSession::moveWorldBox(const Vec3d& worldMin) {
+    auto st = world_.moveBox(worldMin);
+    if (st.ok()) {
+        world_.apply(gpuParams_);
+    }
+    return st;
 }
 
 cynnl::GradCheckReport CpuNvcSession::checkEndToEndGradient(std::span<const NvcTrainSample> samples,

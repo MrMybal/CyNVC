@@ -41,6 +41,21 @@ struct Vec3 {
     return 0.2126f * rgb.x + 0.7152f * rgb.y + 0.0722f * rgb.z;
 }
 
+// Double precision, for places in a large world: the step of a float is 0.06 mm 1 km away from its
+// zero, 1 mm at 10 km and 8 mm at 100 km. The sessions compute in float around an origin given in
+// double (setOrigin); these two functions go from one to the other.
+struct Vec3d {
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+};
+[[nodiscard]] constexpr Vec3d toWorld(const Vec3d& origin, const Vec3& p) noexcept {
+    return {origin.x + static_cast<double>(p.x), origin.y + static_cast<double>(p.y), origin.z + static_cast<double>(p.z)};
+}
+[[nodiscard]] constexpr Vec3 fromWorld(const Vec3d& origin, const Vec3d& world) noexcept {
+    return {static_cast<float>(world.x - origin.x), static_cast<float>(world.y - origin.y), static_cast<float>(world.z - origin.z)};
+}
+
 // Quality / performance presets for the visibility network.
 enum class NvcPreset : uint32_t {
     Ultra    = 0, // HashGrid3D(10L x 2F, T=2^15) + SH3(dir) + OneBlob8(dist) -> MLP 3x64
@@ -88,7 +103,7 @@ static_assert(sizeof(NvcTrainSample) == 32, "NvcTrainSample must match Slang Cyn
 
 // Compact 64-byte parameter block shared verbatim with Slang shaders (CynvcParams).
 struct NvcGpuParams {
-    float worldMin[3] = {0.0f, 0.0f, 0.0f};
+    float worldMin[3] = {0.0f, 0.0f, 0.0f}; // relative to the origin of the session
     float invMaxDistance = 1.0f;
     float worldInvExtent[3] = {1.0f, 1.0f, 1.0f};
     float minVisibility = 0.025f;
@@ -97,7 +112,7 @@ struct NvcGpuParams {
     uint32_t inputDim = 7;
     uint32_t outputDim = 1;
     uint32_t clusterCount = 1;
-    uint32_t reserved[3] = {};
+    float worldWrap[3] = {0.0f, 0.0f, 0.0f}; // in [0, 1), 0 until the box moves (WorldFrame)
 };
 static_assert(sizeof(NvcGpuParams) == 64, "NvcGpuParams must match Slang CynvcParams (64 bytes)");
 

@@ -4,6 +4,7 @@
 #include "cynvc/vk/session.hpp"
 
 #include "cynnl/vk/compute_kernel.hpp"
+#include "cynvc/core/world_frame.hpp"
 
 #include <algorithm>
 #include <array>
@@ -101,6 +102,9 @@ struct VkNvcSession::Impl {
 
     cynnl::vk::SyncScope syncScope{};
 
+    WorldFrame world;
+    bool paramsUploaded = true;             // paramsBuf holds gpuParams once the recorded work ran
+
     LightChangeTracker lights;
     std::vector<uint32_t> dirtyLights;      // ids marked since the last upload
     bool lightStateUploaded = false;
@@ -139,6 +143,22 @@ struct VkNvcSession::Impl {
         buildDispatchKernel.dispatch(cmd, 1u);
         ctx.barrierComputeToIndirectAndCompute(cmd);
         return Status::success();
+    }
+    // The box or the origin moved: gpuParams follows now, paramsBuf in the next command buffer.
+    void applyWorld() noexcept {
+        world.apply(gpuParams);
+        paramsUploaded = false;
+    }
+    // Same path as the light state below: the calls already recorded keep their values.
+    void recordWorldState(VkCommandBuffer cmd) {
+        if (paramsUploaded) {
+            return;
+        }
+        ctx.table().vkCmdUpdateBuffer(cmd, paramsBuf.handle(), 0u, sizeof(NvcGpuParams), &gpuParams);
+        paramsUploaded = true;
+        ctx.memoryBarrier(cmd,
+                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT);
     }
     // Uploads the light state words that changed. The copies travel in the command buffer
     // (vkCmdUpdateBuffer), so frames in flight keep the state they were recorded with.
@@ -250,6 +270,7 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
     impl->ctx = ctx;
     impl->cfg = info.config;
     impl->gpuParams = makeGpuParams(info.config);
+    impl->world = WorldFrame(info.config);
     impl->lights = LightChangeTracker(info.config);
     impl->maxQueryBatchSize = info.maxQueryBatchSize;
     impl->maxTrainBatchSize = info.enableTraining ? info.maxTrainBatchSize : 0u;
@@ -351,7 +372,8 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
     };
 
     if (auto st = allocConstants(impl->paramsBuf, &impl->gpuParams, sizeof(NvcGpuParams),
-                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | bdaBit);
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | bdaBit);
         !st.ok()) {
         return st;
     }
@@ -468,7 +490,7 @@ Status VkNvcSession::recordQuery(VkCommandBuffer cmd,
     }
 
     impl_->entryBarrier(cmd);
-
+    impl_->recordWorldState(cmd);
     impl_->recordLightState(cmd);
 
     // 1. Pack NvcQuery[] -> FP32 network input buffer
@@ -532,7 +554,7 @@ Status VkNvcSession::recordQueryIndirect(VkCommandBuffer cmd,
     }
 
     impl_->entryBarrier(cmd);
-
+    impl_->recordWorldState(cmd);
     impl_->recordLightState(cmd);
     if (auto st = impl_->recordBuildDispatch(cmd, indirectCountBuf, maxQueries); !st.ok()) {
         return st;
@@ -595,6 +617,7 @@ Status VkNvcSession::recordQueryLogits(VkCommandBuffer cmd,
     }
 
     impl_->entryBarrier(cmd);
+    impl_->recordWorldState(cmd);
 
     const std::array<cynnl::vk::BufferSlice, 4> prepBufs = {
         impl_->paramsBuf.slice(),
@@ -630,6 +653,7 @@ Status VkNvcSession::recordTrain(VkCommandBuffer cmd,
     }
 
     impl_->entryBarrier(cmd);
+    impl_->recordWorldState(cmd);
 
     // 1. Pack NvcTrainSample[] -> FP32 inputs
     const std::array<cynnl::vk::BufferSlice, 5> prepBufs = {
@@ -700,6 +724,7 @@ Status VkNvcSession::recordTrainIndirect(VkCommandBuffer cmd,
     }
 
     impl_->entryBarrier(cmd);
+    impl_->recordWorldState(cmd);
 
     if (auto st = impl_->recordBuildDispatch(cmd, indirectCountBuf, maxSamples); !st.ok()) {
         return st;
@@ -874,6 +899,41 @@ Status VkNvcSession::recordLightUpdates(VkCommandBuffer cmd) {
 
 cynnl::vk::BufferSlice VkNvcSession::lightStateBuffer() const noexcept {
     return (impl_ && !impl_->lights.words().empty()) ? impl_->lightStateBuf.slice() : cynnl::vk::BufferSlice{};
+}
+
+Status VkNvcSession::setOrigin(const Vec3d& origin) {
+    if (!impl_) return Status::error(StatusCode::InvalidArgument, "Session not initialized");
+    if (auto st = impl_->world.setOrigin(origin); !st.ok()) {
+        return st;
+    }
+    impl_->applyWorld();
+    return Status::success();
+}
+
+Vec3d VkNvcSession::origin() const noexcept {
+    return impl_ ? impl_->world.origin() : Vec3d{};
+}
+
+Status VkNvcSession::moveWorldBox(const Vec3d& worldMin) {
+    if (!impl_) return Status::error(StatusCode::InvalidArgument, "Session not initialized");
+    if (auto st = impl_->world.moveBox(worldMin); !st.ok()) {
+        return st;
+    }
+    impl_->applyWorld();
+    return Status::success();
+}
+
+Vec3d VkNvcSession::worldBoxMin() const noexcept {
+    return impl_ ? impl_->world.boxMin() : Vec3d{};
+}
+
+Status VkNvcSession::recordWorldUpdates(VkCommandBuffer cmd) {
+    if (!impl_) return Status::error(StatusCode::InvalidArgument, "Session not initialized");
+    if (!impl_->paramsUploaded) {
+        impl_->entryBarrier(cmd);
+        impl_->recordWorldState(cmd);
+    }
+    return Status::success();
 }
 
 cynnl::vk::BufferSlice VkNvcSession::paramsBuffer() const noexcept {

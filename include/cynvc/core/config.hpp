@@ -21,6 +21,7 @@ struct NvcConfig {
     LightPosFeature lightPosFeature = LightPosFeature::DirDist;
 
     // World AABB mapped to [0, 1]^3 for spatial HashGrid3D / TriangleWave encodings.
+    // Box covered by the network. Its size is final; a session can move it (moveWorldBox).
     Vec3 worldMin{0.0f, 0.0f, 0.0f};
     Vec3 worldMax{10.0f, 6.0f, 10.0f};
 

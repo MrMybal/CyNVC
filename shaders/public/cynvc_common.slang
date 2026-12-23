@@ -15,7 +15,7 @@ public static const uint CYNVC_MAX_CLUSTERS        = 64u;
 
 // 64-byte parameter block matching C++ cynvc::NvcGpuParams (scalar / std430 identical).
 public struct CynvcParams {
-    public float3 worldMin;
+    public float3 worldMin;      // relative to the origin of the session (setOrigin)
     public float invMaxDistance;
     public float3 worldInvExtent;
     public float minVisibility;
@@ -24,9 +24,9 @@ public struct CynvcParams {
     public uint inputDim;
     public uint outputDim;
     public uint clusterCount;
-    public uint reserved0;
-    public uint reserved1;
-    public uint reserved2;
+    public float worldWrapX;     // in [0, 1), 0 until the box moves (moveWorldBox)
+    public float worldWrapY;
+    public float worldWrapZ;
 };
 
 // 32-byte visibility query matching C++ cynvc::NvcQuery.
@@ -93,6 +93,24 @@ public float cynvcBceLogitsGrad(float logit, float target) {
     return cynvcStableSigmoid(logit) - y;
 }
 
+// Coordinates in [0, 1] of a position in the world box. The box is a torus: a point keeps its
+// coordinates when the box moves. Without a move the wrap is 0 and changes nothing.
+float3 cynvcBoxCoordinates(CynvcParams p, float3 pos) {
+    float3 t = (pos - p.worldMin) * p.worldInvExtent;
+    float3 u = float3(cynvcClamp01(t.x) + p.worldWrapX,
+                      cynvcClamp01(t.y) + p.worldWrapY,
+                      cynvcClamp01(t.z) + p.worldWrapZ);
+    return select(u > 1.0, u - 1.0, u);
+}
+
+// False for a position outside of the world box. The network answers there for the nearest point of the
+// box, and a training sample would teach that point the visibility of another place: a host whose scene
+// is larger than the box should keep neither.
+public bool cynvcInsideWorldBox(CynvcParams p, float3 pos) {
+    float3 t = (pos - p.worldMin) * p.worldInvExtent;
+    return all(t >= 0.0) && all(t <= 1.0);
+}
+
 // Deterministic input feature packing matching C++ cynvc::packQueryInput().
 public void cynvcPackQueryInput(CynvcParams p,
                                 float3 shadingPos,
@@ -104,20 +122,20 @@ public void cynvcPackQueryInput(CynvcParams p,
         inVec[i] = 0.0;
     }
 
-    float3 posNorm = (shadingPos - p.worldMin) * p.worldInvExtent;
-    inVec[0] = cynvcClamp01(posNorm.x);
-    inVec[1] = cynvcClamp01(posNorm.y);
-    inVec[2] = cynvcClamp01(posNorm.z);
+    float3 posNorm = cynvcBoxCoordinates(p, shadingPos);
+    inVec[0] = posNorm.x;
+    inVec[1] = posNorm.y;
+    inVec[2] = posNorm.z;
 
     if (p.encodingMode == CYNVC_MODE_LIGHT_CLUSTER) {
         return;
     }
 
     if (p.lightPosFeature == CYNVC_FEAT_DUAL_HASH_GRID) {
-        float3 lightNorm = (lightPos - p.worldMin) * p.worldInvExtent;
-        inVec[3] = cynvcClamp01(lightNorm.x);
-        inVec[4] = cynvcClamp01(lightNorm.y);
-        inVec[5] = cynvcClamp01(lightNorm.z);
+        float3 lightNorm = cynvcBoxCoordinates(p, lightPos);
+        inVec[3] = lightNorm.x;
+        inVec[4] = lightNorm.y;
+        inVec[5] = lightNorm.z;
         return;
     }
 

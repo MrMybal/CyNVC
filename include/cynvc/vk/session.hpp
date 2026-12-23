@@ -138,6 +138,30 @@ public:
     [[nodiscard]] cynnl::vk::BufferSlice lightStateBuffer() const noexcept; // empty without tracking
 
     // -----------------------------------------------------------------------
+    // Large and Moving Worlds
+    // -----------------------------------------------------------------------
+    // Every position given to the session is relative to its origin, {0, 0, 0} until it is set: a float
+    // only has steps of 8 mm at 100 km. Keep the origin within a kilometre or so of the box, for example
+    // at the camera. The box and what was learned stay where they are in the world; the queries and
+    // samples of the record* calls that follow must be relative to the new origin. See fromWorld().
+    Status setOrigin(const Vec3d& origin);
+    [[nodiscard]] Vec3d origin() const noexcept;
+    // Moves the world box: `worldMin` is its new corner in world coordinates, its size stays that of the
+    // config. What was learned in the part the box still covers is kept, whatever the step: it can
+    // follow the camera every frame. The part that enters the box starts with the answers of the part
+    // that left it, and has to be trained; after a jump as long as the box, that is all of it.
+    // Weights go with the config, not with the place of the box (see CpuNvcSession::moveWorldBox): the
+    // weight transfers do not move the box of either session.
+    Status moveWorldBox(const Vec3d& worldMin);
+    [[nodiscard]] Vec3d worldBoxMin() const noexcept;
+    // Both take effect in the command buffer, with the next record* call: the calls recorded before
+    // keep the previous values, frames in flight included. For host shaders that read paramsBuffer():
+    // record this once per frame before them. It uploads the changes made since the last call and makes
+    // them visible to every later shader stage; the command buffer has to be submitted. The entry scope
+    // (setSyncScope) must cover the stages that read the buffer in the previous frame.
+    Status recordWorldUpdates(VkCommandBuffer cmd);
+
+    // -----------------------------------------------------------------------
     // Inline Slang Integration (`import cynvc;` / `import cynvc_coopvec;`)
     // -----------------------------------------------------------------------
     [[nodiscard]] cynnl::vk::BufferSlice paramsBuffer() const noexcept;

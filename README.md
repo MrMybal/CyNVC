@@ -27,6 +27,7 @@ By weighting WRS / ReSTIR DI candidates by $\max(V_{\text{ema}}(x, l), v_{\min})
 - **Strict Mathematical Unbiasedness**:
   - Defensive lower floor $V_{\text{eff}}(x, l) = \max(\sigma(z), v_{\min})$ ($v_{\min} \in [0.02, 0.1]$, default `0.025`) guarantees strictly positive target PDFs and instant adaptation when doors or occluders move.
 - **Dynamic lights** (`maxTrackedLights > 0`): `notifyLightChanged(id)` when a light moves, appears or gets uncovered; its visibility floor rises, then falls back as the network learns it again. See [Dynamic Lights](#dynamic-lights).
+- **Moving and large worlds**: `moveWorldBox()` lets the covered box follow the camera and keeps what was learned in the part it still covers; `setOrigin()` makes positions relative, for precision far from zero. See [Moving and Large Worlds](#moving-and-large-worlds).
 - **Headless CPU CI**: Full C++20 reference (`cynvc::core` + `cynvc-tests-cpu`) builds and tests with `-DCYNVC_ENABLE_VULKAN=OFF`.
 
 ---
@@ -51,18 +52,18 @@ CyNVC/
 │   ├── ImportCyNNL.cmake            # add_subdirectory(../CyNNL) or find_package(CyNNL 0.4 CONFIG)
 │   └── FetchDeps.cmake              # doctest (reuses CyNNL bundled doctest when available)
 ├── include/cynvc/
-│   ├── core/                        # types, config, encoding, bce_loss, wrs, light_tracker, cpu_session, multi_room_scene
+│   ├── core/                        # types, config, encoding, bce_loss, wrs, light_tracker, world_frame, cpu_session, multi_room_scene
 │   └── vk/                          # shader_source (SpirvLibrary), session (VkNvcSession), multi_room_renderer
 ├── shaders/
 │   ├── public/                      # cynvc_common.slang, cynvc.slang, cynvc_coopvec.slang
 │   └── kernels/                     # build_dispatch, prepare_queries, postprocess_logits, prepare_train_samples,
-│                                    # compute_bce_grad, record_train_samples, multi_room_*, test_inline_*, test_light_state
+│                                    # compute_bce_grad, record_train_samples, multi_room_*, test_inline_*, test_light_state, test_world_box
 ├── src/
 │   ├── core/                        # Pure C++20 reference implementation
 │   └── vk/                          # Vulkan 1.3/1.4 runtime + programs.inc + Slang compilation
 ├── tests/
-│   ├── cpu/                         # BCE finite-diff grad check, strict WRS unbiasedness, ROC/Brier, door adapt
-│   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, changed lights, cluster counts, 1024-light building
+│   ├── cpu/                         # BCE finite-diff grad check, strict WRS unbiasedness, ROC/Brier, door adapt, moving box, allocations
+│   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, changed lights, moving box, cluster counts, 1024-light building
 └── bench/                           # cynvc-bench (--dump-images <dir>, 1080p/1440p & 1024-light benchmarks)
 ```
 
@@ -153,6 +154,31 @@ acceptProb = cynvcBoostedAcceptProb(acceptProb, cynvcLightBoost(gLightState, win
 ```
 
 Mean squared error over the 8 frames after a light moved into a dark room of the test building (CPU): `LightCluster` 0.124 → 0.009, `LightPos` 0.13 → 0.035. In a room that other lights already light, `LightCluster` goes from 1.40 to 0.043 and `LightPos` does not change: it generalises from the neighbouring lights. The raised floor also spends shadow rays on points where the light really is hidden, so the 16 frames after that can be slightly noisier than without it.
+
+---
+
+## Moving and Large Worlds
+
+`NvcConfig::worldMin` / `worldMax` give the size of the box the network covers and where it starts. It can then follow the camera, every frame if needed:
+
+```cpp
+session.moveWorldBox({cam.x - 32.0, cam.y - 8.0, cam.z - 32.0}); // new corner, world coordinates in double; the size is final
+```
+
+The box is addressed like a torus: a point keeps its hash-grid coordinates as long as it stays inside, so what was learned there is not lost. The part that enters the box starts with the answers of the part that left it, and is trained like the rest. On the CPU reference (box of 16 m moved by 5.3 m and 3.1 m, a random visibility every 2 m), the part that stays covered is predicted right at 98 to 99 % before and after the move, against 55 to 56 % for the same weights in a box created at the new place. The part that enters goes from chance to 92 to 98 % in 100 training steps.
+
+Outside of the box, the network answers for the nearest point of the box. When the scene is larger than the box, test the hit position with `cynvcInsideWorldBox()` (`insideWorldBox()` in C++) and use neither the prediction nor the training sample of a point outside.
+
+A `float` has steps of 1 mm at 10 km and 8 mm at 100 km. In a large world, give the session an origin near the camera, in double precision, and positions relative to it:
+
+```cpp
+session.setOrigin(origin);                               // the box and what was learned stay where they are in the world
+const cynvc::Vec3 p = cynvc::fromWorld(origin, worldPos); // queries, training samples, inline shaders
+```
+
+Both take effect in the command buffer with the next `record*` call: work recorded before keeps its own values. Shaders that evaluate the network inline read them from `session.paramsBuffer()`: record `session.recordWorldUpdates(cmd)` before them, every frame.
+
+Weights belong to a config, not to a place: load them into a session created with the same `worldMin` / `worldMax`, then move it to the `worldBoxMin()` of the session that saved them.
 
 ---
 

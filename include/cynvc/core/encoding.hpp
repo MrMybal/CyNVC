@@ -19,6 +19,11 @@ void packQueryInput(const NvcGpuParams& params,
                     const float lightPos[3],
                     std::span<float> dst) noexcept;
 
+// False for a position outside of the world box. The network answers there for the nearest point of the
+// box, and a training sample would teach that point the visibility of another place: a host whose scene
+// is larger than the box should keep neither.
+[[nodiscard]] bool insideWorldBox(const NvcGpuParams& params, const float pos[3]) noexcept;
+
 void packQueries(const NvcGpuParams& params,
                  std::span<const NvcQuery> queries,
                  std::span<float> dst) noexcept;

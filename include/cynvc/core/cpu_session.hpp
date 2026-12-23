@@ -8,6 +8,7 @@
 #include "cynvc/core/config.hpp"
 #include "cynvc/core/light_tracker.hpp"
 #include "cynvc/core/types.hpp"
+#include "cynvc/core/world_frame.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -22,9 +23,9 @@ namespace cynvc {
 // and evaluates visibility with EMA weights + defensive lower floor v_min.
 //
 // The const functions may be called from several threads at once, as long as no other thread changes
-// the session (trainStep, loadWeights, notifyLight*, network()). A session keeps the memory of its
-// queries, one set per simultaneous call and at most 16384 queries each: once a query of a size went
-// through, the next ones do not allocate.
+// the session (trainStep, loadWeights, notifyLight*, setOrigin, moveWorldBox, network()). A session
+// keeps the memory of its queries, one set per simultaneous call and at most 16384 queries each: once a
+// query of a size went through, the next ones do not allocate.
 class CpuNvcSession {
 public:
     CpuNvcSession() = default;
@@ -76,6 +77,21 @@ public:
         return lightTracker_.floor(lightId, cfg_.minVisibility);
     }
 
+    // Large and moving worlds. Every position given to the session is relative to its origin, {0, 0, 0}
+    // until it is set: a float only has steps of 8 mm at 100 km. Keep the origin within a kilometre or
+    // so of the box, for example at the camera. The box and what was learned stay where they are in the
+    // world; the queries and samples that follow are relative to the new origin. See fromWorld().
+    Status setOrigin(const Vec3d& origin);
+    [[nodiscard]] Vec3d origin() const noexcept { return world_.origin(); }
+    // Moves the world box: `worldMin` is its new corner in world coordinates, its size stays that of the
+    // config. What was learned in the part the box still covers is kept, whatever the step: it can
+    // follow the camera every frame. The part that enters the box starts with the answers of the part
+    // that left it, and has to be trained; after a jump as long as the box, that is all of it.
+    // Weights go with the config, not with the place of the box: a session of the same config moved to
+    // worldBoxMin() reads them right (loadWeights, uploadFromCpu).
+    Status moveWorldBox(const Vec3d& worldMin);
+    [[nodiscard]] Vec3d worldBoxMin() const noexcept { return world_.boxMin(); }
+
     // Freezing weights turns trainStep() into a deterministic no-op (returns 0.0f).
     void setWeightsFrozen(bool frozen) noexcept { frozen_ = frozen; }
     [[nodiscard]] bool weightsFrozen() const noexcept { return frozen_; }
@@ -118,6 +134,7 @@ private:
     NvcGpuParams gpuParams_{};
     cynnl::CpuNetwork network_;
     LightChangeTracker lightTracker_;
+    WorldFrame world_;
     bool frozen_ = false;
     uint64_t trainSteps_ = 0;
 
