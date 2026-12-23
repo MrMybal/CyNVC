@@ -1,6 +1,8 @@
 # CyNVC — Cy Neural Visibility Cache
 
-**CyNVC (Cy Neural Visibility Cache)** is a standalone, engine-agnostic, real-time **online neural light visibility cache** built on **[CyNNL 0.4.2](../CyNNL)** in **100% C++20 + Slang + Vulkan 1.3/1.4**, under the **MIT License**.
+[Source version 0.1.0](CMakeLists.txt) · [GitHub](https://github.com/MrMybal/CyNVC) · [License](LICENSE)
+
+**CyNVC (Cy Neural Visibility Cache)** is a standalone, engine-agnostic, real-time **online neural light visibility cache** built on **[CyNNL 0.4.2](https://github.com/MrMybal/CyNNL)** in **100% C++20 + Slang + Vulkan 1.3/1.4**, under the **MIT License**.
 
 Inspired by *Neural Visibility Cache for Real-Time Light Sampling* (Bokšanský & Meister, AMD Research 2025), CyNVC trains a compact `HashGrid3D + Tiny MLP` online every frame directly from the shadow rays already traced by the renderer—requiring **zero baking** and **zero extra training rays**—to predict $V(x, l) \in [0, 1]$ between any shading point $x$ and hundreds or thousands of dynamic lights.
 
