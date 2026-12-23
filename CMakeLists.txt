@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.23)
 
 project(CyNVC
     VERSION 0.1.0
-    DESCRIPTION "Cy Neural Visibility Cache - Real-time online neural light visibility cache built on CyNNL 0.4.0 (C++20 + Slang + Vulkan 1.3/1.4)"
+    DESCRIPTION "Cy Neural Visibility Cache - Real-time online neural light visibility cache built on CyNNL 0.4.2 (C++20 + Slang + Vulkan 1.3/1.4)"
     LANGUAGES C CXX
 )
 
@@ -40,9 +40,34 @@ if(CYNVC_ENABLE_SANITIZERS)
     message(STATUS "CyNVC: sanitizers enabled")
 endif()
 
-# Include CyNVC cmake modules by explicit path so they never shadow CyNNL's own modules.
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ImportCyNNL.cmake")
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/FetchDeps.cmake")
+# ---------------------------------------------------------------------------
+# CyNNL >= 0.4.2 (cynnl::core, cynnl::vk, cynnl_add_slang_shader()) and doctest for the tests, through
+# the import that CyNNL shares with the libraries built on it: several of them fit in one build, and
+# nothing is downloaded.
+#   - Default: sources of ${CYNNL_DIR} (sibling checkout ../CyNNL). The only way to have
+#     cynnl::vk_headless, which the Vulkan tests and benchmarks need.
+#   - CYNVC_USE_INSTALLED_CYNNL=ON: installed package.
+# ---------------------------------------------------------------------------
+option(CYNVC_USE_INSTALLED_CYNNL "Use an installed CyNNL package (find_package) instead of its sources" OFF)
+set(CYNNL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../CyNNL" CACHE PATH "Path to the CyNNL source tree")
+if(CYNVC_USE_INSTALLED_CYNNL)
+    find_package(CyNNL 0.4.2 CONFIG REQUIRED)
+    # An installed CyNNL comes without doctest: use the one of its sources when they are there. Otherwise
+    # cynnl_import() looks for a doctest package.
+    if(CYNVC_BUILD_TESTS AND NOT TARGET doctest::doctest AND EXISTS "${CYNNL_DIR}/third_party/doctest/doctest.h")
+        add_library(cynvc_doctest INTERFACE)
+        target_include_directories(cynvc_doctest SYSTEM INTERFACE "${CYNNL_DIR}/third_party")
+        add_library(doctest::doctest ALIAS cynvc_doctest)
+    endif()
+elseif(NOT COMMAND cynnl_import)
+    get_filename_component(_cynvc_cynnl_dir "${CYNNL_DIR}" ABSOLUTE)
+    if(NOT EXISTS "${_cynvc_cynnl_dir}/cmake/ImportCyNNL.cmake")
+        message(FATAL_ERROR "CyNVC: CyNNL >= 0.4.2 not found at '${_cynvc_cynnl_dir}'. "
+                            "Pass -DCYNNL_DIR=/path/to/CyNNL or -DCYNVC_USE_INSTALLED_CYNNL=ON.")
+    endif()
+    include("${_cynvc_cynnl_dir}/cmake/ImportCyNNL.cmake")
+endif()
+cynnl_import(FOR CyNVC VERSION 0.4.2 VULKAN ${CYNVC_ENABLE_VULKAN} DOCTEST ${CYNVC_BUILD_TESTS})
 
 file(GLOB CYNVC_PUBLIC_SLANG_DEPS CONFIGURE_DEPENDS "${CYNVC_PUBLIC_SLANG_DIR}/*.slang")
 list(SORT CYNVC_PUBLIC_SLANG_DEPS)
@@ -139,6 +164,26 @@ if(CYNVC_BUILD_TESTS)
     target_link_libraries(cynvc-tests-cpu PRIVATE cynvc::core doctest::doctest)
     cynvc_configure_target(cynvc-tests-cpu)
     add_test(NAME cynvc-tests-cpu COMMAND cynvc-tests-cpu)
+
+    # CyNVC in a build shared with other libraries based on CyNNL (configuration only).
+    if(PROJECT_IS_TOP_LEVEL AND NOT CYNVC_USE_INSTALLED_CYNNL)
+        get_filename_component(_cynvc_cynnl_dir "${CYNNL_DIR}" ABSOLUTE)
+        foreach(_case IN ITEMS import present old)
+            add_test(NAME cynvc-cmake-${_case}
+                COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/shared_cynnl"
+                        -B "${CMAKE_BINARY_DIR}/cmake-tests/${_case}" -G "${CMAKE_GENERATOR}" "-DCASE=${_case}"
+                        "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" -DCMAKE_BUILD_TYPE=Release
+                        "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                        "-DCYNNL_DIR=${_cynvc_cynnl_dir}")
+            # Outside of a developer shell the compiler cannot run: nothing to learn about CyNVC.
+            set_tests_properties(cynvc-cmake-${_case} PROPERTIES
+                SKIP_REGULAR_EXPRESSION "is not able to compile a simple test program")
+        endforeach()
+        set_tests_properties(cynvc-cmake-import cynvc-cmake-present PROPERTIES
+            PASS_REGULAR_EXPRESSION "shared CyNNL: ok")
+        set_tests_properties(cynvc-cmake-old PROPERTIES
+            PASS_REGULAR_EXPRESSION "CyNNL >= 0.4.2 is required")
+    endif()
 
     if(CYNVC_ENABLE_VULKAN AND TARGET cynvc::vk AND CYNVC_HAS_VK_HEADLESS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan/CMakeLists.txt")
         add_subdirectory(tests/vulkan)

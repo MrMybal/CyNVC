@@ -3,8 +3,13 @@
 
 #include "cynvc/core/config.hpp"
 
+#include "cynnl/version.hpp"
+
 #include <cmath>
 #include <string>
+
+static_assert(CYNNL_VERSION >= 402 && CYNNL_VERSION < 500,
+              "CyNVC targets the CyNNL 0.4 API, from 0.4.2 (shared SPIR-V library)");
 
 namespace cynvc {
 

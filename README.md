@@ -1,6 +1,6 @@
 # CyNVC — Cy Neural Visibility Cache
 
-**CyNVC (Cy Neural Visibility Cache)** is a standalone, engine-agnostic, real-time **online neural light visibility cache** built on **[CyNNL 0.4.0](../CyNNL)** in **100% C++20 + Slang + Vulkan 1.3/1.4**, under the **MIT License**.
+**CyNVC (Cy Neural Visibility Cache)** is a standalone, engine-agnostic, real-time **online neural light visibility cache** built on **[CyNNL 0.4.2](../CyNNL)** in **100% C++20 + Slang + Vulkan 1.3/1.4**, under the **MIT License**.
 
 Inspired by *Neural Visibility Cache for Real-Time Light Sampling* (Bokšanský & Meister, AMD Research 2025), CyNVC trains a compact `HashGrid3D + Tiny MLP` online every frame directly from the shadow rays already traced by the renderer—requiring **zero baking** and **zero extra training rays**—to predict $V(x, l) \in [0, 1]$ between any shading point $x$ and hundreds or thousands of dynamic lights.
 
@@ -11,12 +11,12 @@ By weighting WRS / ReSTIR DI candidates by $\max(V_{\text{ema}}(x, l), v_{\min})
 ## Key Features
 
 - **Strict MIT Clean-Room License**: Zero Python, zero PyTorch, zero CUDA, zero GPL/LGPL dependencies.
-- **Built on CyNNL 0.4.0 (zero duplication)**:
+- **Built on CyNNL 0.4.2 (zero duplication)**:
   - **Split Forward / Backward with exact Binary Cross-Entropy on logits**:
     $$\mathcal{L}_{\text{BCE}}(z, y) = \max(z, 0) - z y + \ln(1 + e^{-|z|}), \qquad \frac{\partial \mathcal{L}_{\text{BCE}}}{\partial z} = \sigma(z) - y$$
     Overflow-free and non-saturating (a door suddenly opening produces a full gradient even from confident occluded predictions).
   - **Fused Encoding + MLP inference** (`enableFusedInference = true`, FP16 `half2` `HashGrid3D`) with direct & indirect dispatches (`recordQueryIndirect`, `recordTrainIndirect`). Every pass of an indirect call is dispatched for the GPU count, so a capacity sized for the worst frame costs nothing.
-  - **Unified Inline Slang API (`import cynvc;` / `import cynvc_coopvec;`)**: wraps CyNNL 0.4.0's `cynnlEvalInline` over both **Buffer Device Address** (`CynnlInlineAddresses`, zero network descriptors!) and bound descriptors (`CynnlInlineBuffers`), plus a preset-specialized `cynvcEvaluateVisibilityCoopVecFixed<PadIn, HidN>` fast path for inner WRS/ReSTIR loops (any cluster count; it also reads the bound `MlpLayers` and `MlpFp16` buffers).
+  - **Unified Inline Slang API (`import cynvc;` / `import cynvc_coopvec;`)**: wraps CyNNL's `cynnlEvalInline` over both **Buffer Device Address** (`CynnlInlineAddresses`, zero network descriptors!) and bound descriptors (`CynnlInlineBuffers`), plus a preset-specialized `cynvcEvaluateVisibilityCoopVecFixed<PadIn, HidN>` fast path for inner WRS/ReSTIR loops (any cluster count; it also reads the bound `MlpLayers` and `MlpFp16` buffers).
   - **Cyngine-native non-blocking conventions**: `ExternalVkContext`, `IParallelExecutor`, `setHostAllocator`, `StagingRange` non-blocking upload/download/reinit, `setWeightsFrozen`, `SpirvLibrary` (`CYNVC_EMBED_SPIRV=OFF`), and Slang flags `-profile spirv_1_6 -fvk-use-scalar-layout -fvk-use-entrypoint-name`.
 - **Two Encoding Modes**:
   - **`EncodingMode::LightPos`** *(recommended for 100–10,000+ moving/dynamic lights)*:
@@ -48,9 +48,6 @@ By weighting WRS / ReSTIR DI candidates by $\max(V_{\text{ema}}(x, l), v_{\min})
 CyNVC/
 ├── CMakeLists.txt                   # cynvc::core, cynvc::vk, tests, bench
 ├── CMakePresets.json                # cpu-release, cpu-debug, vk-release, vk-external-spirv
-├── cmake/
-│   ├── ImportCyNNL.cmake            # add_subdirectory(../CyNNL) or find_package(CyNNL 0.4 CONFIG)
-│   └── FetchDeps.cmake              # doctest (reuses CyNNL bundled doctest when available)
 ├── include/cynvc/
 │   ├── core/                        # types, config, encoding, bce_loss, wrs, light_tracker, world_frame, cpu_session, multi_room_scene
 │   └── vk/                          # shader_source (SpirvLibrary), session (VkNvcSession), multi_room_renderer
@@ -62,6 +59,7 @@ CyNVC/
 │   ├── core/                        # Pure C++20 reference implementation
 │   └── vk/                          # Vulkan 1.3/1.4 runtime + programs.inc + Slang compilation
 ├── tests/
+│   ├── cmake/                       # CyNVC in one build with other libraries based on CyNNL
 │   ├── cpu/                         # BCE finite-diff grad check, strict WRS unbiasedness, ROC/Brier, door adapt, moving box, allocations
 │   └── vulkan/                      # CPU/GPU parity (FP16/DP4a/CoopMat/CoopVec, BDA & Bound), sync, indirect calls, changed lights, moving box, cluster counts, 1024-light building
 └── bench/                           # cynvc-bench (--dump-images <dir>, 1080p/1440p & 1024-light benchmarks)
@@ -94,6 +92,10 @@ cmake --build build/vk-release --config Release --parallel
 cmake -S . -B build/vk-external -DCYNVC_ENABLE_VULKAN=ON -DCYNVC_EMBED_SPIRV=OFF -DCYNNL_DIR=../CyNNL
 cmake --build build/vk-external --config Release --parallel
 ```
+
+### Dependencies
+
+CyNNL >= 0.4.2 is the only dependency. It is added with CyNNL's own `cynnl_import()`, so several libraries based on CyNNL fit in one build and share it: `-DCYNNL_DIR=<path>` for its sources (default `../CyNNL`), or `-DCYNVC_USE_INSTALLED_CYNNL=ON` for an installed package. The tests take doctest from CyNNL's `third_party`; nothing is downloaded.
 
 Select a specific GPU at runtime using `CYNNL_VK_DEVICE="RTX 3090"` or `CYNNL_VK_DEVICE="Radeon"` (or `--device` in `cynvc-bench`).
 
