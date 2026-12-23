@@ -7,10 +7,70 @@
 #include "cynvc/core/encoding.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <new>
 #include <sstream>
+#include <vector>
 
 namespace cynvc {
+
+namespace {
+
+// Larger calls are processed in chunks of this many queries, the size CyNNL uses.
+constexpr uint32_t kQueryChunk = 16384u;
+
+Status outOfMemory(const char* where) {
+    return Status::error(StatusCode::OutOfRange, std::string("Out of memory in ") + where);
+}
+
+} // namespace
+
+struct CpuNvcSession::QueryScratch : cynnl::HostAllocated {
+    cynnl::Vector<float> packed;
+    cynnl::Vector<float> logits;
+    cynnl::CpuInferWorkspace workspace;
+};
+
+CpuNvcSession::QueryScratchPool::QueryScratchPool() noexcept = default;
+CpuNvcSession::QueryScratchPool::~QueryScratchPool() = default;
+CpuNvcSession::QueryScratchPool::QueryScratchPool(const QueryScratchPool&) noexcept : QueryScratchPool() {}
+CpuNvcSession::QueryScratchPool::QueryScratchPool(QueryScratchPool&&) noexcept : QueryScratchPool() {}
+CpuNvcSession::QueryScratchPool& CpuNvcSession::QueryScratchPool::operator=(const QueryScratchPool&) noexcept {
+    return *this; // the sets kept here serve any session: inferPacked() rebuilds a workspace that does not fit
+}
+CpuNvcSession::QueryScratchPool& CpuNvcSession::QueryScratchPool::operator=(QueryScratchPool&&) noexcept {
+    return *this;
+}
+
+// A set of buffers for the duration of one call. Taking and returning it are the only parts of a query
+// that lock.
+class CpuNvcSession::QueryScratchLease {
+public:
+    explicit QueryScratchLease(QueryScratchPool& pool) : pool_(pool) {
+        const std::lock_guard lock(pool_.mutex);
+        if (!pool_.idle.empty()) {
+            scratch_ = std::move(pool_.idle.back());
+            pool_.idle.pop_back();
+            return;
+        }
+        pool_.idle.reserve(pool_.total + 1u); // so that returning it never allocates
+        scratch_ = std::make_unique<QueryScratch>();
+        ++pool_.total;
+    }
+    ~QueryScratchLease() {
+        const std::lock_guard lock(pool_.mutex);
+        pool_.idle.push_back(std::move(scratch_));
+    }
+    QueryScratchLease(const QueryScratchLease&) = delete;
+    QueryScratchLease& operator=(const QueryScratchLease&) = delete;
+
+    [[nodiscard]] QueryScratch& operator*() const noexcept { return *scratch_; }
+
+private:
+    QueryScratchPool& pool_;
+    std::unique_ptr<QueryScratch> scratch_;
+};
 
 CpuNvcSession::CpuNvcSession(const NvcConfig& cfg, cynnl::CpuNetwork net)
     : cfg_(cfg), gpuParams_(makeGpuParams(cfg)), network_(std::move(net)), lightTracker_(cfg) {}
@@ -41,9 +101,40 @@ Status CpuNvcSession::inferLogits(std::span<const NvcQuery> queries,
         return Status::error(StatusCode::InvalidArgument, "outLogits span too small");
     }
 
-    std::vector<float> packed(static_cast<size_t>(n) * inDim);
-    packQueries(gpuParams_, queries, packed);
-    return network_.tryInfer(packed, outLogits, n, useEmaWeights, mode, 0u);
+    try {
+        const QueryScratchLease lease(scratchPool_);
+        QueryScratch& scratch = *lease;
+        scratch.packed.resize(static_cast<size_t>(std::min(n, kQueryChunk)) * inDim);
+        for (uint32_t first = 0; first < n; first += kQueryChunk) {
+            const uint32_t count = std::min(n - first, kQueryChunk);
+            packQueries(gpuParams_, queries.subspan(first, count), scratch.packed);
+            if (auto st = inferPacked(scratch, scratch.packed, outLogits.subspan(static_cast<size_t>(first) * outDim),
+                                      count, useEmaWeights, mode); !st.ok()) {
+                return st;
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        return outOfMemory("inferLogits");
+    }
+    return Status::success();
+}
+
+Status CpuNvcSession::inferPacked(QueryScratch& scratch, std::span<const float> packed, std::span<float> outLogits,
+                                  uint32_t n, bool useEmaWeights, cynnl::CpuPrecisionMode mode) const {
+    cynnl::CpuInferWorkspace& ws = scratch.workspace;
+    const uint32_t batch = std::min(n, kQueryChunk);
+    if (ws.maxBatch() >= batch) {
+        if (network_.infer(packed, outLogits, n, ws, useEmaWeights, 0u, mode).ok()) {
+            return Status::success();
+        }
+        // The host may have put another network in network(): try again with a workspace made for it.
+    }
+    auto grown = cynnl::CpuInferWorkspace::create(network_, std::max(std::bit_ceil(batch), ws.maxBatch()));
+    if (!grown.ok()) {
+        return grown.status();
+    }
+    ws = std::move(grown.value());
+    return network_.infer(packed, outLogits, n, ws, useEmaWeights, 0u, mode);
 }
 
 Status CpuNvcSession::queryVisibility(std::span<const NvcQuery> queries,
@@ -59,20 +150,30 @@ Status CpuNvcSession::queryVisibility(std::span<const NvcQuery> queries,
         return Status::error(StatusCode::InvalidArgument, "outVisibilities span too small");
     }
 
+    const uint32_t inDim = gpuParams_.inputDim;
     const uint32_t outDim = gpuParams_.outputDim;
-    std::vector<float> logits(static_cast<size_t>(n) * outDim);
-    if (auto st = inferLogits(queries, logits, useEmaWeights, mode); !st.ok()) {
-        return st;
-    }
-
-    for (uint32_t i = 0; i < n; ++i) {
-        const float vMin = applyDefensiveFloor ? lightVisibilityFloor(trackedLightId(gpuParams_, queries[i])) : 0.0f;
-        uint32_t ch = 0u;
-        if (cfg_.encodingMode == EncodingMode::LightCluster) {
-            ch = std::min(queries[i].clusterId, outDim - 1u);
+    const bool isCluster = (cfg_.encodingMode == EncodingMode::LightCluster);
+    try {
+        const QueryScratchLease lease(scratchPool_);
+        QueryScratch& scratch = *lease;
+        scratch.packed.resize(static_cast<size_t>(std::min(n, kQueryChunk)) * inDim);
+        scratch.logits.resize(static_cast<size_t>(std::min(n, kQueryChunk)) * outDim);
+        for (uint32_t first = 0; first < n; first += kQueryChunk) {
+            const uint32_t count = std::min(n - first, kQueryChunk);
+            const auto chunk = queries.subspan(first, count);
+            packQueries(gpuParams_, chunk, scratch.packed);
+            if (auto st = inferPacked(scratch, scratch.packed, scratch.logits, count, useEmaWeights, mode); !st.ok()) {
+                return st;
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                const float vMin = applyDefensiveFloor ? lightVisibilityFloor(trackedLightId(gpuParams_, chunk[i])) : 0.0f;
+                const uint32_t ch = isCluster ? std::min(chunk[i].clusterId, outDim - 1u) : 0u;
+                outVisibilities[first + i] =
+                    effectiveVisibilityFromLogit(scratch.logits[static_cast<size_t>(i) * outDim + ch], vMin);
+            }
         }
-        const float z = logits[static_cast<size_t>(i) * outDim + ch];
-        outVisibilities[i] = effectiveVisibilityFromLogit(z, vMin);
+    } catch (const std::bad_alloc&) {
+        return outOfMemory("queryVisibility");
     }
     return Status::success();
 }
@@ -90,25 +191,34 @@ Status CpuNvcSession::queryAllClusters(std::span<const Vec3> shadingPositions,
         return Status::success();
     }
     const uint32_t outDim = gpuParams_.outputDim;
-    const size_t totalOut = static_cast<size_t>(n) * outDim;
-    if (outVisibilities.size() < totalOut) {
+    if (outVisibilities.size() < static_cast<size_t>(n) * outDim) {
         return Status::error(StatusCode::InvalidArgument, "outVisibilities span too small for LightCluster");
     }
 
-    std::vector<float> packed(static_cast<size_t>(n) * 3u);
     const float dummyLight[3] = {0.0f, 0.0f, 0.0f};
-    for (uint32_t i = 0; i < n; ++i) {
-        const float pos[3] = {shadingPositions[i].x, shadingPositions[i].y, shadingPositions[i].z};
-        packQueryInput(gpuParams_, pos, dummyLight, std::span<float>(packed.data() + static_cast<size_t>(i) * 3u, 3u));
-    }
-
-    if (auto st = network_.tryInfer(packed, outVisibilities, n, useEmaWeights, mode, 0u); !st.ok()) {
-        return st;
-    }
-
-    for (size_t i = 0; i < totalOut; ++i) {
-        const float vMin = applyDefensiveFloor ? lightVisibilityFloor(static_cast<uint32_t>(i % outDim)) : 0.0f;
-        outVisibilities[i] = effectiveVisibilityFromLogit(outVisibilities[i], vMin);
+    try {
+        const QueryScratchLease lease(scratchPool_);
+        QueryScratch& scratch = *lease;
+        scratch.packed.resize(static_cast<size_t>(std::min(n, kQueryChunk)) * 3u);
+        for (uint32_t first = 0; first < n; first += kQueryChunk) {
+            const uint32_t count = std::min(n - first, kQueryChunk);
+            for (uint32_t i = 0; i < count; ++i) {
+                const Vec3& p = shadingPositions[first + i];
+                const float pos[3] = {p.x, p.y, p.z};
+                packQueryInput(gpuParams_, pos, dummyLight,
+                               std::span<float>(scratch.packed.data() + static_cast<size_t>(i) * 3u, 3u));
+            }
+            const auto out = outVisibilities.subspan(static_cast<size_t>(first) * outDim, static_cast<size_t>(count) * outDim);
+            if (auto st = inferPacked(scratch, scratch.packed, out, count, useEmaWeights, mode); !st.ok()) {
+                return st;
+            }
+            for (size_t i = 0; i < out.size(); ++i) {
+                const float vMin = applyDefensiveFloor ? lightVisibilityFloor(static_cast<uint32_t>(i % outDim)) : 0.0f;
+                out[i] = effectiveVisibilityFromLogit(out[i], vMin);
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        return outOfMemory("queryAllClusters");
     }
     return Status::success();
 }
@@ -144,10 +254,14 @@ Result<float> CpuNvcSession::trainStep(std::span<const NvcTrainSample> samples) 
     }
 
     // 1. Forward pass with master weights (no EMA) to compute exact logits.
-    if (auto st = network_.tryInfer(scratchInputs_, scratchLogits_, n, /*useEmaWeights=*/false,
-                                    cynnl::CpuPrecisionMode::Fp32, 0u);
-        !st.ok()) {
-        return st;
+    try {
+        const QueryScratchLease lease(scratchPool_);
+        if (auto st = inferPacked(*lease, scratchInputs_, scratchLogits_, n, /*useEmaWeights=*/false,
+                                  cynnl::CpuPrecisionMode::Fp32); !st.ok()) {
+            return st;
+        }
+    } catch (const std::bad_alloc&) {
+        return outOfMemory("trainStep");
     }
 
     // 2. Exact BCE-on-logits gradient: dL/dz = (sigmoid(z) - y) / N.

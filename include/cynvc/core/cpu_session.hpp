@@ -11,14 +11,20 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <span>
-#include <vector>
 
 namespace cynvc {
 
 // Pure C++20 CPU reference session for CyNVC (zero Vulkan dependency).
 // Trains on exact BCE over logits via CyNNL's CpuNetwork::trainStepFromOutputGrad(),
 // and evaluates visibility with EMA weights + defensive lower floor v_min.
+//
+// The const functions may be called from several threads at once, as long as no other thread changes
+// the session (trainStep, loadWeights, notifyLight*, network()). A session keeps the memory of its
+// queries, one set per simultaneous call and at most 16384 queries each: once a query of a size went
+// through, the next ones do not allocate.
 class CpuNvcSession {
 public:
     CpuNvcSession() = default;
@@ -88,12 +94,34 @@ public:
 private:
     CpuNvcSession(const NvcConfig& cfg, cynnl::CpuNetwork net);
 
+    // Memory of one query call (packed inputs, logits, CyNNL's inference workspace).
+    struct QueryScratch;
+    // The sets no call is using. A copied or moved session starts with none.
+    struct QueryScratchPool {
+        QueryScratchPool() noexcept;
+        ~QueryScratchPool();
+        QueryScratchPool(const QueryScratchPool&) noexcept;
+        QueryScratchPool(QueryScratchPool&&) noexcept;
+        QueryScratchPool& operator=(const QueryScratchPool&) noexcept;
+        QueryScratchPool& operator=(QueryScratchPool&&) noexcept;
+
+        std::mutex mutex;
+        cynnl::Vector<std::unique_ptr<QueryScratch>> idle;
+        size_t total = 0; // idle or in use
+    };
+    class QueryScratchLease;
+
+    Status inferPacked(QueryScratch& scratch, std::span<const float> packed, std::span<float> outLogits,
+                       uint32_t n, bool useEmaWeights, cynnl::CpuPrecisionMode mode) const;
+
     NvcConfig cfg_{};
     NvcGpuParams gpuParams_{};
     cynnl::CpuNetwork network_;
     LightChangeTracker lightTracker_;
     bool frozen_ = false;
     uint64_t trainSteps_ = 0;
+
+    mutable QueryScratchPool scratchPool_;
 
     // Reusable scratch buffers for trainStep (allocated via CyNNL's host allocator)
     cynnl::Vector<float> scratchInputs_;

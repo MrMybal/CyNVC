@@ -127,6 +127,7 @@ if(CYNVC_BUILD_TESTS)
 
     add_executable(cynvc-tests-cpu
         tests/cpu/main.cpp
+        tests/cpu/test_allocations.cpp
         tests/cpu/test_bce_grad_check.cpp
         tests/cpu/test_wrs_unbiased.cpp
         tests/cpu/test_light_tracker.cpp
