@@ -1,9 +1,10 @@
 // Copyright (c) 2026 CyNVC Contributors
 // SPDX-License-Identifier: MIT
 //
-// Test helper: records the barriers, dispatches and transfer commands a session emits, by wrapping
-// the device function table of a VkContext of its own. Every command still reaches the driver, so
-// the same command buffer can be submitted. Works without the Khronos validation layer.
+// Test helper: records the barriers, dispatches and transfer commands a session emits, and the memory
+// type of its buffers, by wrapping the device function table of a VkContext of its own. Every call
+// still reaches the driver, so the same command buffer can be submitted. Works without the Khronos
+// validation layer.
 
 #pragma once
 
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace cynvc::test_vk {
@@ -41,6 +43,10 @@ public:
         auto& table = const_cast<VolkDeviceTable&>(ctx_.table());
         real() = table;
         events().clear();
+        memoryTypes().clear();
+        bufferTypes().clear();
+        table.vkAllocateMemory = &onAllocate;
+        table.vkBindBufferMemory = &onBind;
         table.vkCmdPipelineBarrier2 = &onBarrier;
         table.vkCmdDispatch = &onDispatch;
         table.vkCmdDispatchIndirect = &onDispatchIndirect;
@@ -62,6 +68,12 @@ public:
         return {all.begin() + static_cast<std::ptrdiff_t>(begin), all.begin() + static_cast<std::ptrdiff_t>(end)};
     }
 
+    // Memory type index of a buffer created through ctx(), VK_MAX_MEMORY_TYPES when unknown.
+    [[nodiscard]] static uint32_t memoryType(VkBuffer buffer) {
+        const auto it = bufferTypes().find(buffer);
+        return (it != bufferTypes().end()) ? it->second : VK_MAX_MEMORY_TYPES;
+    }
+
     [[nodiscard]] static bool isWork(const CommandEvent& e) noexcept { return e.kind != CommandEvent::Kind::Barrier; }
 
 private:
@@ -72,6 +84,28 @@ private:
     static VolkDeviceTable& real() {
         static VolkDeviceTable sTable{};
         return sTable;
+    }
+    static std::unordered_map<VkDeviceMemory, uint32_t>& memoryTypes() {
+        static std::unordered_map<VkDeviceMemory, uint32_t> sTypes;
+        return sTypes;
+    }
+    static std::unordered_map<VkBuffer, uint32_t>& bufferTypes() {
+        static std::unordered_map<VkBuffer, uint32_t> sTypes;
+        return sTypes;
+    }
+
+    static VKAPI_ATTR VkResult VKAPI_CALL onAllocate(VkDevice device, const VkMemoryAllocateInfo* info,
+                                                     const VkAllocationCallbacks* cb, VkDeviceMemory* memory) {
+        const VkResult r = real().vkAllocateMemory(device, info, cb, memory);
+        if (r == VK_SUCCESS) {
+            memoryTypes()[*memory] = info->memoryTypeIndex;
+        }
+        return r;
+    }
+    static VKAPI_ATTR VkResult VKAPI_CALL onBind(VkDevice device, VkBuffer buffer, VkDeviceMemory memory,
+                                                 VkDeviceSize offset) {
+        bufferTypes()[buffer] = memoryTypes()[memory];
+        return real().vkBindBufferMemory(device, buffer, memory, offset);
     }
 
     static VKAPI_ATTR void VKAPI_CALL onBarrier(VkCommandBuffer cmd, const VkDependencyInfo* dep) {

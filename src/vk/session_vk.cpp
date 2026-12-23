@@ -85,8 +85,8 @@ struct VkNvcSession::Impl {
 
     // GPU buffers owned by the session
     cynnl::vk::GpuBuffer paramsBuf;
-    cynnl::vk::InlineEvalDescBuffer inlineDescEma;
-    cynnl::vk::InlineEvalDescBuffer inlineDescMaster;
+    cynnl::vk::GpuBuffer inlineDescEma;    // one InlineEvalDesc each
+    cynnl::vk::GpuBuffer inlineDescMaster;
     cynnl::vk::GpuBuffer queryInputBuf;     // [maxQueryBatchSize * inputDim] FP32
     cynnl::vk::GpuBuffer queryLogitsBuf;    // [maxQueryBatchSize * outputDim] FP32
     cynnl::vk::GpuBuffer trainInputBuf;     // [maxTrainBatchSize * inputDim] FP32
@@ -337,24 +337,36 @@ Result<VkNvcSession> VkNvcSession::create(const cynnl::vk::VkContext& ctx,
         return Status::success();
     };
 
-    if (auto st = allocBuf(impl->paramsBuf, sizeof(NvcGpuParams),
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | bdaBit,
-                           hostMem); !st.ok()) {
-        return st;
-    }
-    if (auto st = impl->paramsBuf.uploadHost(&impl->gpuParams, sizeof(NvcGpuParams)); !st.ok()) {
-        return st;
-    }
+    // Constants that shaders read for every query, sample or pixel. They go to the device-local memory
+    // the host can write (BAR): a discrete GPU does not fetch them over the bus, and they are ready
+    // without a command buffer, for a host that only evaluates inline. Host memory when there is none.
+    auto allocConstants = [&](cynnl::vk::GpuBuffer& dst, const void* data, VkDeviceSize bytes,
+                              VkBufferUsageFlags usage) -> Status {
+        if (!allocBuf(dst, bytes, usage, devMem | hostMem).ok()) {
+            if (auto st = allocBuf(dst, bytes, usage, hostMem); !st.ok()) {
+                return st;
+            }
+        }
+        return dst.uploadHost(data, bytes);
+    };
 
-    if (auto d = cynnl::vk::InlineEvalDescBuffer::create(ctx, impl->network, true); d.ok()) {
-        impl->inlineDescEma = std::move(d.value());
-    } else {
-        return d.status();
+    if (auto st = allocConstants(impl->paramsBuf, &impl->gpuParams, sizeof(NvcGpuParams),
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | bdaBit);
+        !st.ok()) {
+        return st;
     }
-    if (auto d = cynnl::vk::InlineEvalDescBuffer::create(ctx, impl->network, false); d.ok()) {
-        impl->inlineDescMaster = std::move(d.value());
-    } else {
-        return d.status();
+    for (const bool useEma : {true, false}) {
+        auto desc = cynnl::vk::makeInlineEvalDesc(impl->network, useEma);
+        if (!desc.ok()) {
+            return desc.status();
+        }
+        if (auto st = allocConstants(useEma ? impl->inlineDescEma : impl->inlineDescMaster,
+                                     &desc.value(), sizeof(cynnl::vk::InlineEvalDesc),
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            !st.ok()) {
+            return st;
+        }
     }
 
     const uint64_t inDim = impl->gpuParams.inputDim;
