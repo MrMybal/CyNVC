@@ -357,6 +357,33 @@ TEST_CASE("LightCluster mode predicts all M clusters in 1 MLP evaluation") {
     }
 }
 
+namespace {
+
+// Installs an executor for a scope, then puts back the one that was there, that of a host for example.
+class ScopedExecutor {
+public:
+    explicit ScopedExecutor(cynnl::IParallelExecutor& executor) : previous_(cynnl::parallelExecutor()) {
+        cynnl::setParallelExecutor(&executor);
+    }
+    ~ScopedExecutor() { cynnl::setParallelExecutor(previous_); }
+    ScopedExecutor(const ScopedExecutor&) = delete;
+    ScopedExecutor& operator=(const ScopedExecutor&) = delete;
+
+private:
+    cynnl::IParallelExecutor* previous_;
+};
+
+// Same for the allocator. CyNNL does not tell which one was there: the default comes back.
+class ScopedHostAllocator {
+public:
+    explicit ScopedHostAllocator(const cynnl::HostAllocatorCallbacks& cb) { cynnl::setHostAllocator(&cb); }
+    ~ScopedHostAllocator() { cynnl::setHostAllocator(nullptr); }
+    ScopedHostAllocator(const ScopedHostAllocator&) = delete;
+    ScopedHostAllocator& operator=(const ScopedHostAllocator&) = delete;
+};
+
+} // namespace
+
 TEST_CASE("Cyngine conventions: setWeightsFrozen, save/load, IParallelExecutor, and HostAllocator") {
     // 1. Custom IParallelExecutor (verifies CyNNL creates zero threads when host provides executor)
     struct InlineExecutor final : public cynnl::IParallelExecutor {
@@ -395,13 +422,16 @@ TEST_CASE("Cyngine conventions: setWeightsFrozen, save/load, IParallelExecutor, 
         }
     };
 
+    // Another executor is installed already, as when these tests run inside a host.
+    InlineExecutor hostExec;
+    const ScopedExecutor host(hostExec);
+
     InlineExecutor exec;
     CountingHeap heap;
     cynnl::HostAllocatorCallbacks cb{&heap, &CountingHeap::alloc, &CountingHeap::freeMem};
-    cynnl::setParallelExecutor(&exec);
-    cynnl::setHostAllocator(&cb);
-
     {
+        const ScopedExecutor scopedExecutor(exec);
+        const ScopedHostAllocator scopedHeap(cb);
         auto cfg = NvcConfig::fromPreset(NvcPreset::Lite, EncodingMode::LightPos);
         auto sessRes = CpuNvcSession::create(cfg);
         REQUIRE(sessRes.ok());
@@ -436,9 +466,7 @@ TEST_CASE("Cyngine conventions: setWeightsFrozen, save/load, IParallelExecutor, 
         std::filesystem::remove(tmpPath, ec);
     }
 
-    cynnl::setHostAllocator(nullptr);
-    cynnl::setParallelExecutor(nullptr);
-
+    CHECK(cynnl::parallelExecutor() == &hostExec);
     CHECK(heap.allocs.load() > 0u);
     CHECK(heap.frees.load() > 0u);
 }
